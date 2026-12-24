@@ -52,7 +52,7 @@ class FakeExecutor implements Executor {
   constructor(private readonly outcomes: Record<string, Outcome> = {}) {}
 
   execute(_prompt: string, context: ExecutionContext): Promise<ExecutorResult> {
-    this.calls.push(context as ExecutionContext & ClaudeAgentExecuteOptions);
+    this.calls.push(context);
     return scriptedResult(context.stepId, this.outcomes[context.stepId] ?? 'success');
   }
 

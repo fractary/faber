@@ -612,9 +612,9 @@ export class FaberWorkflow {
     }
 
     const specPath = context.previousOutputs.architect?.specPath;
-    if (specPath) {
+    if (typeof specPath === 'string' && specPath) {
       lines.push(`### Specification`);
-      lines.push(`See [spec](${String(specPath)})`);
+      lines.push(`See [spec](${specPath})`);
       lines.push('');
     }
 

@@ -219,7 +219,7 @@ export class ClaudeAgentExecutor implements Executor {
           allowedTools: runtimeConfig.allowedTools,
 
           // MCP servers from step config
-          mcpServers: runtimeConfig.mcp as Record<string, { command: string; args?: string[] }> | undefined,
+          mcpServers: runtimeConfig.mcp,
 
           // Plugins and a settings file the run applies to every session, on top of the project's
           ...(runtimeConfig.plugins && runtimeConfig.plugins.length > 0 && {
@@ -247,7 +247,9 @@ export class ClaudeAgentExecutor implements Executor {
           const cost = resultMsg['total_cost_usd'];
           if (typeof cost === 'number' && Number.isFinite(cost)) costUsd = cost;
           if (resultMsg.subtype === 'success') {
-            resultOutput = String(resultMsg['result'] ?? '');
+            const result = resultMsg['result'];
+            if (typeof result === 'string') resultOutput = result;
+            else if (result != null) resultOutput = JSON.stringify(result);
           } else {
             // Error result (max_turns, max_budget, execution error)
             const errors = resultMsg['errors'] as string[] | undefined;
