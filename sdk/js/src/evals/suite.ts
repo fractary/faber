@@ -236,7 +236,7 @@ function loadTask(taskDir: string, defaults: Data, shared: SuiteShared, problems
   let solution: string | undefined;
   if (data.solution !== undefined) {
     solution = typeof data.solution === 'string' ? path.resolve(taskDir, data.solution) : undefined;
-    if (!solution || !fs.existsSync(solution)) problems.push(`${at('solution')}: ${String(data.solution)} does not exist`);
+    if (!solution || !fs.existsSync(solution)) problems.push(`${at('solution')}: ${typeof data.solution === 'string' ? data.solution : JSON.stringify(data.solution)} does not exist`);
   }
 
   if (problems.length > before || !repo || !item || !commands) return undefined;

@@ -888,7 +888,7 @@ export function loadFaberPluginConfig(
 
   if (isLegacy) {
     // Migrate legacy config to new format
-    const migrated = migrateLegacyConfig(faberSection as unknown as LegacyFaberPluginConfig);
+    const migrated = migrateLegacyConfig(faberSection);
     return {
       workflows: { ...defaultConfig.workflows, ...migrated.workflows },
       runs: { ...defaultConfig.runs, ...migrated.runs },
