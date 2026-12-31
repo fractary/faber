@@ -286,7 +286,7 @@ fractary-faber workflow-execute <plan-path> [options]
 Each execution is a run with its own ID, `{plan_id}-run-{timestamp}`. The run's state is saved next to the plan, in `state-{timestamp}.json`, after every step starts and finishes, in the same format the `fractary-faber-workflow-run` skill writes. A run that crashed, failed, or ran only some phases can be resumed with `--resume`: completed steps are skipped and the interrupted or failed step runs again. The run ends `completed`, `failed`, or `paused` (when a phase or step filter left steps unrun); inspect it with `run-inspect --run-id <run-id>` or check it with `runs verify-complete <run-id>`.
 
 **What is committed.** The state file is meant to be committed, so it holds no step output. A failed shell step's `error` is its exit code, and a failed agent step's is its `message`, cut to 500 characters. What can hold a secret stays on this machine, in `{timestamp}/detail/steps/{phase}.{step-id}.{attempt}/` next to the state file:
-- `output.txt`: a shell step's output;
+- `output.txt`: all a shell step printed: stdout, then stderr after a line `--- stderr ---` when both have text, and an empty file when it printed nothing;
 - `errors.json`: the errors an agent step or its session listed;
 - `error.txt`: the text behind a failure, such as a command's stderr, an API's response or an exception;
 - `step-context.json` and `handler-error.txt`: what an `on_failure` command was given, and what it said when it failed.

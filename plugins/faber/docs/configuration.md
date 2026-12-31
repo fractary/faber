@@ -556,7 +556,7 @@ A run of `workflow-execute` keeps its files in its plan's directory:
 - Allows historical tracking of workflow runs
 - Use `fractary-faber runs` CLI commands to query paths
 
-**What is not committed:** `.active-run-id`, and each run's `detail/` folder. Git history is permanent and step output can hold a secret, so the state file names why a step failed and `detail/` keeps the output. FABER's setup adds both to `.fractary/.gitignore`.
+**What is not committed:** `.active-run-id`, and each run's `detail/` folder. Git history is permanent and step output can hold a secret, so the state file names why a step failed and `detail/` keeps the output. The config-manager skill's setup adds both to `.fractary/.gitignore`. A `detail/` folder is ignored in any case, through its own `.gitignore`.
 
 ### Listing Plans
 

@@ -16,7 +16,9 @@
  * - Team visibility into workflow progress
  * - Historical tracking of workflow runs
  *
- * Two are never committed, and FABER's setup ignores them in .fractary/.gitignore:
+ * Two are never committed. The config-manager skill's setup adds them to
+ * .fractary/.gitignore, and a detail/ folder ignores itself in any case, with
+ * its own .gitignore:
  * - .fractary/faber/runs/.active-run-id, the run active in this working tree
  * - .fractary/faber/runs/{plan_id}/{run_suffix}/detail/, a run's step output and
  *   error text, which can hold a secret (see state/run-detail.ts)

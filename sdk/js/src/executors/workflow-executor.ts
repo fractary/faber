@@ -607,7 +607,7 @@ export class WorkflowExecutor {
   /** Save what a step attempt printed, and the errors behind its failure, as local detail */
   private writeStepDetail(detail: RunDetail, phaseName: string, stepId: string, result: ExecutorResult): void {
     const write = (name: string, content: string): void => void detail.writeStepFile(phaseName, stepId, name, content);
-    if (result.metadata.provider === COMMAND_PROVIDER) write('output.txt', result.output);
+    if (result.metadata.provider === COMMAND_PROVIDER) write('output.txt', printedOutput(result));
     if (result.errors?.length) write('errors.json', JSON.stringify(result.errors, null, 2) + '\n');
     if (result.error_detail) write('error.txt', result.error_detail);
   }
@@ -956,6 +956,12 @@ export class WorkflowExecutor {
         'stop',
     };
   }
+}
+
+/** All a shell step printed: stdout, then stderr. Empty when it printed nothing. */
+function printedOutput({ output, streams }: ExecutorResult): string {
+  if (!streams) return output;
+  return [streams.stdout, streams.stderr].filter(Boolean).join('\n--- stderr ---\n');
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

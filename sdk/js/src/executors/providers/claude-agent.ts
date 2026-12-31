@@ -119,6 +119,7 @@ export class ClaudeAgentExecutor implements Executor {
       return {
         output,
         status,
+        streams: { stdout, stderr },
         ...(status === 'failure' && {
           error: `Command exited with code ${exitCode}`,
           ...((stderr || stdout) && { error_detail: stderr || stdout }),
@@ -262,8 +263,8 @@ export class ClaudeAgentExecutor implements Executor {
             return {
               output: '',
               status: 'failure',
-              // Only a code is quoted: the error is saved in a committed file
-              error: `Agent SDK error (${/^\w+$/.test(subtype) ? subtype : 'unknown'})`,
+              // Only a short code is quoted: the error is saved in a committed file
+              error: `Agent SDK error (${/^\w{1,64}$/.test(subtype) ? subtype : 'unknown'})`,
               ...(errors.length > 0 && { errors }),
               metadata: {
                 provider: this.provider,

@@ -29,9 +29,16 @@ export interface RunDetailOptions {
   onWarning?: (message: string) => void;
 }
 
+/** Variables that name a repository, which git sets for a hook and the programs it starts */
+const GIT_LOCATION_VARIABLES = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'];
+
 /** Whether git ignores the file `name` in `dir`. No answer (no repository, no git) counts as no. */
 function isIgnored(dir: string, name: string): boolean {
-  return spawnSync('git', ['check-ignore', '-q', '--', name], { cwd: dir, env: process.env, stdio: 'ignore' }).status === 0;
+  // The question is about the repository the folder is in. These variables would
+  // make git answer for the one they name, or find none.
+  const env = { ...process.env };
+  for (const variable of GIT_LOCATION_VARIABLES) delete env[variable];
+  return spawnSync('git', ['check-ignore', '-q', '--', name], { cwd: dir, env, stdio: 'ignore' }).status === 0;
 }
 
 /**

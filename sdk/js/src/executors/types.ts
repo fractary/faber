@@ -160,6 +160,9 @@ export interface ExecutorResult {
   /** The errors a failed step or session listed. Never saved in a committed file. */
   errors?: string[];
 
+  /** All that a shell command step printed. Never saved in a committed file. */
+  streams?: { stdout: string; stderr: string };
+
   /** The FABER response block the step returned, when it is valid (see step-response.ts) */
   response?: StepResponse;
 

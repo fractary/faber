@@ -191,8 +191,15 @@ describe('ClaudeAgentExecutor cost and tokens', () => {
 });
 
 describe('ClaudeAgentExecutor failures', () => {
-  it('does not quote a result subtype that is not a code', async () => {
-    const executor = new ResultAgentExecutor({ subtype: 'failed: some text' });
+  it('quotes a result subtype of up to 64 characters', async () => {
+    const subtype = 'a'.repeat(64);
+    const result = await new ResultAgentExecutor({ subtype }).execute('Do it', context({}), { provider: 'claude-agent' });
+
+    expect(result.error).toBe(`Agent SDK error (${subtype})`);
+  });
+
+  it.each(['failed: some text', 'a'.repeat(65)])('does not quote a result subtype that is not a code: %s', async (subtype) => {
+    const executor = new ResultAgentExecutor({ subtype });
     const result = await executor.execute('Do it', context({}), { provider: 'claude-agent' });
 
     expect(result).toMatchObject({ status: 'failure', error: 'Agent SDK error (unknown)' });
@@ -213,6 +220,7 @@ describe('ClaudeAgentExecutor failures', () => {
     expect(result).toMatchObject({
       status: 'failure',
       output: 'out',
+      streams: { stdout: 'out', stderr: 'err' },
       error: 'Command exited with code 4',
       error_detail: 'err',
       metadata: { provider: 'command', exit_code: 4 },
@@ -220,10 +228,17 @@ describe('ClaudeAgentExecutor failures', () => {
   });
 
   it('fails a command that could not be started with a fixed error', async () => {
-    const missing = { ...context({}), workingDirectory: '/no/such/folder' };
-    const result = await new ClaudeAgentExecutor().execute('!true', missing, { provider: 'claude-agent' });
+    // A real failed spawn keeps its 120 second timer, and the test process with it
+    class NoShellExecutor extends ClaudeAgentExecutor {}
+    Object.defineProperty(NoShellExecutor.prototype, 'spawnCommand', {
+      value: () => Promise.reject(new Error('spawn bash ENOENT')),
+    });
+    const result = await new NoShellExecutor().execute('!true', context({}), { provider: 'claude-agent' });
 
-    expect(result).toMatchObject({ status: 'failure', error: 'Command could not be started' });
-    expect(result.error_detail).toContain('ENOENT');
+    expect(result).toMatchObject({
+      status: 'failure',
+      error: 'Command could not be started',
+      error_detail: 'spawn bash ENOENT',
+    });
   });
 });

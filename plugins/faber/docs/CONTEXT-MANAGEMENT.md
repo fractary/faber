@@ -190,7 +190,7 @@ git pull  # Syncs the plan and state files
 # Context restored from the run's state
 ```
 
-**Important**: Do not commit `.fractary/faber/runs/.active-run-id`. It names the run that is active in one working tree, and FABER's setup adds it to `.fractary/.gitignore`. On another machine, name the run with `--run-id`. A run's `detail/` folder is not committed either, because it holds step output.
+**Important**: Do not commit `.fractary/faber/runs/.active-run-id`. It names the run that is active in one working tree, and the config-manager skill's setup adds it to `.fractary/.gitignore`. On another machine, name the run with `--run-id`. A run's `detail/` folder is not committed either, because it holds step output: it is ignored through its own `.gitignore`.
 
 ## Quick Start
 

@@ -259,15 +259,29 @@ describe('step output', () => {
       const runState = newRun();
       const first = await run(new ClaudeAgentExecutor(), runState);
       expect(first.warnings).toBeUndefined();
-      expect(read(runState, 'build.check.1', 'output.txt')).toBe('stdout-walrus');
+      expect(read(runState, 'build.check.1', 'output.txt')).toBe('stdout-walrus\n--- stderr ---\nstderr-walrus');
       expect(read(runState, 'build.check.1', 'error.txt')).toBe('stderr-walrus');
 
       fs.writeFileSync(path.join(root, 'fixed'), '');
       const second = await run(new ClaudeAgentExecutor(), RunStateStore.load(planDir, runState.runId));
       expect(second.run_status).toBe('completed');
-      expect(read(runState, 'build.check.2', 'output.txt')).toBe('stdout-walrus');
+      expect(read(runState, 'build.check.2', 'output.txt')).toBe('stdout-walrus\n--- stderr ---\nstderr-walrus');
       expect(fs.readdirSync(path.join(detailDir(runState), 'steps', 'build.check.2'))).toEqual(['output.txt']);
       expect(savedState(runState).text).not.toContain('walrus');
+    });
+
+    it.each([
+      ['only stdout', '!echo out', 'out', 'out'],
+      ['only stderr', '!echo err >&2', 'err', 'err'],
+      ['both', '!echo err >&2; echo out', 'out\n--- stderr ---\nerr', 'out'],
+      ['nothing', '!true', '', '(no output)'],
+    ])('holds all that a shell step printed: %s', async (_label, prompt, saved, output) => {
+      workflow.phases.build = phase(true, prompt);
+      const runState = newRun();
+      const result = await run(new ClaudeAgentExecutor(), runState);
+      expect(read(runState, 'build.check.1', 'output.txt')).toBe(saved);
+      // What later steps and handlers read does not change
+      expect(result.phases.find((p) => p.phase === 'build')?.steps[0].result.output).toBe(output);
     });
 
     it('is written before the outcome is recorded', async () => {
@@ -321,6 +335,17 @@ describe('step output', () => {
       workflow.phases.build = phase(true, '!echo hi');
       const runState = newRun();
       await run(new ClaudeAgentExecutor(), runState);
+      expect(read(runState, 'build.check.1', 'output.txt')).toBe('hi');
+    });
+
+    it('is written when GIT_DIR is set to a path that git does not find from the folder', async () => {
+      workflow.phases.build = phase(true, '!echo hi');
+      const runState = newRun();
+      process.env.GIT_DIR = '.git';
+      const result = await run(new ClaudeAgentExecutor(), runState);
+      delete process.env.GIT_DIR;
+
+      expect(result.warnings).toBeUndefined();
       expect(read(runState, 'build.check.1', 'output.txt')).toBe('hi');
     });
 
@@ -396,6 +421,24 @@ describe('step output', () => {
         fs.writeFileSync(file, 'committed earlier');
         git('add', '-f', file);
         const result = await runTwoSteps(runState);
+
+        expectOneWarning(result);
+        expect(fs.readFileSync(file, 'utf-8')).toBe('committed earlier');
+      });
+
+      it('for a path that git tracks, also when GIT_DIR names another repository', async () => {
+        const other = path.join(root, 'other');
+        git('init', '-q', '-b', 'main', other);
+        // The other repository would answer that everything is ignored
+        fs.writeFileSync(path.join(other, '.git', 'info', 'exclude'), '*\n');
+        const runState = newRun();
+        const file = path.join(detailDir(runState), 'steps', 'build.one.1', 'output.txt');
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, 'committed earlier');
+        git('add', '-f', file);
+        process.env.GIT_DIR = path.join(other, '.git');
+        const result = await runTwoSteps(runState);
+        delete process.env.GIT_DIR;
 
         expectOneWarning(result);
         expect(fs.readFileSync(file, 'utf-8')).toBe('committed earlier');
