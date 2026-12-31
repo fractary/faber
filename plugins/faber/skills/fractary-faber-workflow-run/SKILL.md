@@ -126,7 +126,8 @@ FOR EACH phase IN phases_to_execute (in order):
         Run: echo '<step-input-json>' | node -e "
           import('@fractary/faber').then(m => m.executeStepCli());
         "
-        # Parse result as ExecutorResult: status, output, error
+        # Parse result as ExecutorResult: status, output, error, error_detail
+        # error_detail can hold output: never save it in the state file, which is committed
         # Apply result_handling based on result.status
 
       ELSE IF step.skill is set:

@@ -285,6 +285,14 @@ fractary-faber workflow-execute <plan-path> [options]
 
 Each execution is a run with its own ID, `{plan_id}-run-{timestamp}`. The run's state is saved next to the plan, in `state-{timestamp}.json`, after every step starts and finishes, in the same format the `fractary-faber-workflow-run` skill writes. A run that crashed, failed, or ran only some phases can be resumed with `--resume`: completed steps are skipped and the interrupted or failed step runs again. The run ends `completed`, `failed`, or `paused` (when a phase or step filter left steps unrun); inspect it with `run-inspect --run-id <run-id>` or check it with `runs verify-complete <run-id>`.
 
+**What is committed.** The state file is meant to be committed, so it holds no step output. A failed shell step's `error` is its exit code, and a failed agent step's is its `message`, cut to 500 characters. What can hold a secret stays on this machine, in `{timestamp}/detail/steps/{phase}.{step-id}.{attempt}/` next to the state file:
+- `output.txt`: a shell step's output;
+- `errors.json`: the errors an agent step or its session listed;
+- `error.txt`: the text behind a failure, such as a command's stderr, an API's response or an exception;
+- `step-context.json` and `handler-error.txt`: what an `on_failure` command was given, and what it said when it failed.
+
+The `detail/` folder has a `.gitignore` of its own. The command also asks git about every file before it writes it. When git does not confirm that the file is ignored, for example outside a git repository, the file is not written and the command warns once.
+
 **Cost.** The state records the cost in USD (`cost_usd`) and the tokens (`tokens_used`) of every session whose provider reports them. Agent SDK sessions report both, failed ones included. Each step's totals cover all of its attempts, each `failure_recoveries` entry records its handler's session, and the run's totals cover every session across resumes. The command prints each step's cost and the run's total.
 
 **Approval gates.** Before a step that needs a person's approval, the run stops, is saved as `awaiting_approval`, and the command exits with code `3`. A step needs approval when:
@@ -297,7 +305,7 @@ To continue, resume the run and approve that step: `--resume <run-id> --approve 
 **Failures and retries.** A failed step is handled by its `on_failure` (set on the step, phase or workflow; default `stop`):
 - `stop`: the run stops. Resuming it runs the step again.
 - `retry`: the step runs again while the phase has retries left, then the run stops. A phase's `max_retries` sets how many it has: evaluate has 3 unless the workflow sets it, other phases have none.
-- A slash command, such as `/fractary-faber-workflow-debug`: the command runs once, in its own session, and gets the step's context in a JSON file passed as `--step-context-file`. The step runs again only when the command returns a recovery plan with `action: "retry"` and `requires_approval: false`, and the phase has retries left. Otherwise the run stops.
+- A slash command, such as `/fractary-faber-workflow-debug`: the command runs once, in its own session, and gets the step's context, with its error text and the end of its output, in a JSON file passed as `--step-context-file`. The step runs again only when the command returns a recovery plan with `action: "retry"` and `requires_approval: false`, and the phase has retries left. Otherwise the run stops.
 - `continue`: the run goes on to the next step and ends `failed`.
 
 Retries are counted per phase and saved in the run's state, so resuming a run does not give it new retries. The state also records each step's `attempts` and every retry or stop that `retry` or a command decided (`failure_recoveries`).

@@ -15,6 +15,11 @@
  * - Workflow state persistence across sessions
  * - Team visibility into workflow progress
  * - Historical tracking of workflow runs
+ *
+ * Two are never committed, and FABER's setup ignores them in .fractary/.gitignore:
+ * - .fractary/faber/runs/.active-run-id, the run active in this working tree
+ * - .fractary/faber/runs/{plan_id}/{run_suffix}/detail/, a run's step output and
+ *   error text, which can hold a secret (see state/run-detail.ts)
  */
 
 import * as path from 'path';

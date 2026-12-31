@@ -174,7 +174,7 @@ Recommendation: Use separate worktrees for concurrent workflows
 
 ### Cross-Environment Workflow Continuity
 
-The `.fractary/faber/runs/.active-run-id` file enables workflows to resume across machines:
+A run's committed plan and state files let a workflow continue on another machine:
 
 **On Machine A**:
 ```bash
@@ -185,13 +185,12 @@ The `.fractary/faber/runs/.active-run-id` file enables workflows to resume acros
 
 **On Machine B** (after syncing via git):
 ```bash
-git pull  # Syncs .active-run-id and state files
-# Hooks automatically detect active workflow
-# Context automatically restored on session start
-# Continue workflow seamlessly
+git pull  # Syncs the plan and state files
+/fractary-faber-session-load --run-id <run-id>
+# Context restored from the run's state
 ```
 
-**Important**: Commit `.fractary/faber/runs/.active-run-id` to git (not in `.gitignore`) for cross-environment continuity.
+**Important**: Do not commit `.fractary/faber/runs/.active-run-id`. It names the run that is active in one working tree, and FABER's setup adds it to `.fractary/.gitignore`. On another machine, name the run with `--run-id`. A run's `detail/` folder is not committed either, because it holds step output.
 
 ## Quick Start
 

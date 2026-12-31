@@ -85,7 +85,8 @@ export class OpenAIExecutor implements Executor {
         return {
           output: '',
           status: 'failure',
-          error: `OpenAI API error (${response.status}): ${errorBody}`,
+          error: `OpenAI API error (${response.status})`,
+          error_detail: errorBody,
           metadata: { provider: this.provider, model, duration_ms: Date.now() - startTime },
         };
       }
@@ -113,7 +114,8 @@ export class OpenAIExecutor implements Executor {
       return {
         output: '',
         status: 'failure',
-        error: `OpenAI executor error: ${error instanceof Error ? error.message : String(error)}`,
+        error: 'OpenAI executor error',
+        error_detail: error instanceof Error ? error.message : String(error),
         metadata: { provider: this.provider, model, duration_ms: Date.now() - startTime },
       };
     }

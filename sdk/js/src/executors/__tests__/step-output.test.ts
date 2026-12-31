@@ -71,7 +71,7 @@ class ResultAgentExecutor extends ClaudeAgentExecutor {
   }
 }
 
-describe('step output and the committed state file', () => {
+describe('step output', () => {
   let root: string;
   let planDir: string;
   let workflow: Parameters<WorkflowExecutor['execute']>[0];
@@ -81,7 +81,7 @@ describe('step output and the committed state file', () => {
     execFileSync(
       'git',
       ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args],
-      { cwd: root, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] },
+      { cwd: root, env: process.env, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] },
     ).trim();
 
   const phase = (enabled: boolean, prompt = 'Do it'): ResolvedPhase => ({
@@ -244,6 +244,193 @@ describe('step output and the committed state file', () => {
       const { text, state } = savedState(runState);
       expect(text).not.toContain(MARKER);
       expect(state.failure_recoveries?.[0]).toMatchObject({ handler_status: 'success', action: 'stop' });
+    });
+  });
+
+  describe('in local detail', () => {
+    const detailDir = (runState: RunStateStore): string =>
+      path.join(planDir, runState.runId.split('-run-')[1], 'detail');
+    const read = (runState: RunStateStore, stepDir: string, name: string): string =>
+      fs.readFileSync(path.join(detailDir(runState), 'steps', stepDir, name), 'utf-8');
+    const staged = (): string[] => git('diff', '--cached', '--name-only').split('\n').filter(Boolean);
+
+    it('saves the output of every shell step attempt, and numbers the attempts across a resume', async () => {
+      workflow.phases.build = phase(true, '!echo stdout-walrus; echo stderr-walrus >&2; test -e fixed');
+      const runState = newRun();
+      const first = await run(new ClaudeAgentExecutor(), runState);
+      expect(first.warnings).toBeUndefined();
+      expect(read(runState, 'build.check.1', 'output.txt')).toBe('stdout-walrus');
+      expect(read(runState, 'build.check.1', 'error.txt')).toBe('stderr-walrus');
+
+      fs.writeFileSync(path.join(root, 'fixed'), '');
+      const second = await run(new ClaudeAgentExecutor(), RunStateStore.load(planDir, runState.runId));
+      expect(second.run_status).toBe('completed');
+      expect(read(runState, 'build.check.2', 'output.txt')).toBe('stdout-walrus');
+      expect(fs.readdirSync(path.join(detailDir(runState), 'steps', 'build.check.2'))).toEqual(['output.txt']);
+      expect(savedState(runState).text).not.toContain('walrus');
+    });
+
+    it('is written before the outcome is recorded', async () => {
+      workflow.phases.build = phase(true, '!exit 3');
+      const runState = newRun();
+      const finishStep = runState.finishStep.bind(runState);
+      let savedFirst = false;
+      runState.finishStep = (...args): void => {
+        savedFirst = fs.existsSync(path.join(detailDir(runState), 'steps', 'build.check.1', 'output.txt'));
+        finishStep(...args);
+      };
+      await run(new ClaudeAgentExecutor(), runState);
+      expect(savedFirst).toBe(true);
+    });
+
+    it("holds the errors of a response block, of a failed session, and an exception's message", async () => {
+      const listed = newRun();
+      const output = block({ status: 'failure', message: 'm', errors: ['first', MARKER] });
+      await run(new ScriptedExecutor(() => session(output)), listed);
+      expect(JSON.parse(read(listed, 'build.check.1', 'errors.json'))).toEqual(['first', MARKER]);
+
+      const failed = newRun();
+      await run(new ResultAgentExecutor({ subtype: 'error_max_turns', errors: [MARKER] }), failed);
+      expect(JSON.parse(read(failed, 'build.check.1', 'errors.json'))).toEqual([MARKER]);
+
+      const crashed = newRun();
+      const executor = new ScriptedExecutor((): ExecutorResult => { throw new Error(MARKER); });
+      await expect(run(executor, crashed)).rejects.toThrow(MARKER);
+      expect(read(crashed, 'build.check.1', 'error.txt')).toBe(MARKER);
+    });
+
+    it('makes a step ID safe for a path', async () => {
+      workflow.phases.build.steps = [{ id: '../../up', name: 'Up', prompt: '!echo hi' }];
+      const runState = newRun();
+      await run(new ClaudeAgentExecutor(), runState);
+      expect(read(runState, 'build..._.._up.1', 'output.txt')).toBe('hi');
+    });
+
+    it.each([['add', '.'], ['add', '-A']])('is not staged by git %s %s, with no ignore rule but its own', async (...args) => {
+      workflow.phases.build = phase(true, '!echo stdout-walrus; exit 3');
+      const runState = newRun();
+      await run(new ClaudeAgentExecutor(), runState);
+      expect(read(runState, 'build.check.1', 'output.txt')).toBe('stdout-walrus');
+
+      git(...args);
+      expect(staged()).toEqual([path.relative(root, runState.statePath)]);
+    });
+
+    it('is found next to the state file of a runs folder the project moved', async () => {
+      planDir = path.join(root, 'records', PLAN_ID);
+      workflow.phases.build = phase(true, '!echo hi');
+      const runState = newRun();
+      await run(new ClaudeAgentExecutor(), runState);
+      expect(read(runState, 'build.check.1', 'output.txt')).toBe('hi');
+    });
+
+    it('gives the on_failure handler its context, and keeps what a failed handler said', async () => {
+      workflow.result_handling = { on_failure: HANDLER };
+      const runState = newRun();
+      const executor = new ScriptedExecutor(
+        () => ({
+          output: 'the output', status: 'failure', error: 'Failed', error_detail: 'the detail', errors: ['one', 'two'],
+          metadata: { provider: 'fake', duration_ms: 5 },
+        }),
+        () => session(block({ status: 'failure', message: MARKER, errors: ['why'] })),
+      );
+      await run(executor, runState);
+
+      const contextFile = path.join(detailDir(runState), 'steps', 'build.check.1', 'step-context.json');
+      expect(executor.handlerPrompts[0]).toContain(`--step-context-file "${contextFile}"`);
+      expect(JSON.parse(fs.readFileSync(contextFile, 'utf-8'))).toMatchObject({
+        error: 'Failed', error_detail: 'the detail', errors: ['one', 'two'], output: 'the output',
+      });
+      expect(read(runState, 'build.check.1', 'handler-error.txt')).toBe(`${MARKER}\nwhy\n`);
+    });
+
+    describe('fails closed', () => {
+      const messages: string[] = [];
+      const runTwoSteps = async (runState: RunStateStore): Promise<WorkflowExecuteResult> =>
+        run(new ClaudeAgentExecutor(), runState, { onWarning: (message) => messages.push(message) });
+
+      const expectOneWarning = (result: WorkflowExecuteResult): void => {
+        expect(messages).toHaveLength(1);
+        expect(result.warnings).toEqual(messages);
+        expect(messages[0]).toContain(path.join(FABER_RUNS_DIR, PLAN_ID));
+        expect(messages[0]).not.toContain(root);
+        expect(messages[0]).not.toContain('walrus');
+      };
+
+      beforeEach(() => {
+        messages.length = 0;
+        workflow.phases.build.steps = [
+          { id: 'one', name: 'One', prompt: '!echo stdout-walrus' },
+          { id: 'two', name: 'Two', prompt: '!echo stdout-walrus; exit 3' },
+        ];
+      });
+
+      it('outside a git repository', async () => {
+        fs.rmSync(path.join(root, '.git'), { recursive: true });
+        const runState = newRun();
+        const result = await runTwoSteps(runState);
+
+        expectOneWarning(result);
+        expect(fs.existsSync(detailDir(runState))).toBe(false);
+        // The run itself goes on, and is recorded
+        expect(savedState(runState).state.error).toBe('Step build:two failed: Command exited with code 3');
+      });
+
+      it('without git on the path', async () => {
+        const bin = path.join(root, 'bin');
+        fs.mkdirSync(bin);
+        fs.symlinkSync(execFileSync('bash', ['-c', 'command -v bash'], { encoding: 'utf-8' }).trim(), path.join(bin, 'bash'));
+        const runState = newRun();
+        process.env.PATH = bin;
+        const result = await runTwoSteps(runState);
+        process.env.PATH = savedEnv.PATH;
+
+        expectOneWarning(result);
+        expect(fs.existsSync(detailDir(runState))).toBe(false);
+      });
+
+      it('for a path that git tracks', async () => {
+        const runState = newRun();
+        const file = path.join(detailDir(runState), 'steps', 'build.one.1', 'output.txt');
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, 'committed earlier');
+        git('add', '-f', file);
+        const result = await runTwoSteps(runState);
+
+        expectOneWarning(result);
+        expect(fs.readFileSync(file, 'utf-8')).toBe('committed earlier');
+      });
+
+      it('when the folder no longer ignores itself and no other rule does', async () => {
+        const runState = newRun();
+        fs.mkdirSync(detailDir(runState), { recursive: true });
+        fs.writeFileSync(path.join(detailDir(runState), '.gitignore'), '');
+        const result = await runTwoSteps(runState);
+
+        expectOneWarning(result);
+        git('add', '-A');
+        expect(staged().filter((name) => name.endsWith('.txt'))).toEqual([]);
+      });
+
+      it('and gives the on_failure handler its context in a temporary directory', async () => {
+        fs.rmSync(path.join(root, '.git'), { recursive: true });
+        workflow.result_handling = { on_failure: HANDLER };
+        const runState = newRun();
+        const executor = new ScriptedExecutor(() => session(block({ status: 'failure', message: 'm', errors: [MARKER] })));
+        await run(executor, runState);
+
+        const file = /--step-context-file "([^"]+)"/.exec(executor.handlerPrompts[0])?.[1] ?? '';
+        expect(file.startsWith(root)).toBe(false);
+        expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toMatchObject({ errors: [MARKER] });
+        fs.rmSync(path.dirname(file), { recursive: true });
+      });
+    });
+
+    it('is not written, and gives no warning, without run state', async () => {
+      workflow.phases.build = phase(true, '!echo stdout-walrus; exit 3');
+      const result = await run(new ClaudeAgentExecutor(), undefined);
+      expect(result.warnings).toBeUndefined();
+      expect(fs.readdirSync(planDir)).toEqual([]);
     });
   });
 });

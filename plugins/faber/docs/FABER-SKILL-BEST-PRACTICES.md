@@ -275,6 +275,8 @@ When `on_failure: retry` or a handler decides what happens after a failure, the 
 }
 ```
 
+The state file is committed, so it holds no step output. For a failed agent step its `error` is the block's `message`, cut to 500 characters, so keep secrets and raw output out of `message`. For a failed shell step it is the exit code. The output of shell steps and the `errors` a step listed are kept in the run's `detail/` folder, which git ignores.
+
 ## Migration Checklist
 
 For existing skills that need updating:

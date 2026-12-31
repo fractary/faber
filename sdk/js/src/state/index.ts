@@ -21,5 +21,7 @@ export type {
   RunFailureRecovery,
   RunTokens,
 } from './run-state.js';
+export { RunDetail } from './run-detail.js';
+export type { RunDetailOptions } from './run-detail.js';
 export type { SessionContext, LoadSessionOptions, SaveSessionOptions } from './session.js';
 export * from './types.js';

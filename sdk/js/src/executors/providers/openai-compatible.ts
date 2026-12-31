@@ -93,7 +93,8 @@ export class OpenAICompatibleExecutor implements Executor {
         return {
           output: '',
           status: 'failure',
-          error: `API error (${response.status}) from ${normalizedBaseUrl}: ${errorBody}`,
+          error: `API error (${response.status})`,
+          error_detail: `from ${normalizedBaseUrl}: ${errorBody}`,
           metadata: { provider: this.provider, model, duration_ms: Date.now() - startTime },
         };
       }
@@ -121,7 +122,8 @@ export class OpenAICompatibleExecutor implements Executor {
       return {
         output: '',
         status: 'failure',
-        error: `OpenAI-compatible executor error: ${error instanceof Error ? error.message : String(error)}`,
+        error: 'OpenAI-compatible executor error',
+        error_detail: error instanceof Error ? error.message : String(error),
         metadata: { provider: this.provider, model, duration_ms: Date.now() - startTime },
       };
     }
