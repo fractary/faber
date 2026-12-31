@@ -20,6 +20,7 @@ import {
 import type { LoadedFaberConfig } from '../../types/config.js';
 import { getRunDir, getPlanPath, getActiveRunIdPath } from '@fractary/faber';
 import { hasExistingPlan } from './existing-plan.js';
+import { getPlanBranch } from './plan-branch.js';
 import fs from 'fs/promises';
 import path from 'path';
 
@@ -406,11 +407,11 @@ async function showConfirmationPrompt(
 
   for (const issue of issues) {
     const { organization, project } = getRepoInfoFromConfig(config);
-    const branch = `feature/${issue.number}`;
+    const branch = getPlanBranch(issue.number, createWorktree || shouldCreateBranch(options), process.cwd());
 
     console.log(chalk.bold(`#${issue.number}: ${issue.title}`));
     console.log(chalk.gray(`  Workflow: ${issue.workflow}`));
-    console.log(chalk.gray(`  Branch: ${branch}`));
+    console.log(chalk.gray(`  Branch: ${branch?.name ?? 'none checked out'}`));
     if (createWorktree) {
       const worktree = `~/.claude-worktrees/${organization}-${project}-${issue.number}`;
       console.log(chalk.gray(`  Worktree: ${worktree}`));
@@ -453,9 +454,12 @@ async function planSingleIssue(
   outputFormat: string
 ): Promise<PlanResult> {
   const { organization, project } = getRepoInfoFromConfig(config);
-  const branch = `feature/${issue.number}`;
   const worktree = `~/.claude-worktrees/${organization}-${project}-${issue.number}`;
   const createWorktree = shouldCreateWorktree(options, config);
+  // Without a branch or a worktree of its own, the work happens on the branch
+  // checked out here, where the plan is written
+  const planBranch = getPlanBranch(issue.number, createWorktree || shouldCreateBranch(options), process.cwd());
+  const branch = planBranch?.name ?? '';
 
   // Create branch without checking it out (so it won't conflict with worktree creation)
   if (shouldCreateBranch(options)) {
@@ -550,6 +554,7 @@ async function planSingleIssue(
     issueTitle: issue.title,
     issueDescription: issue.description,
     issueNumber: issue.number,
+    branch: planBranch,
   });
 
   // Apply autonomy override if provided (takes precedence over workflow-level autonomy)

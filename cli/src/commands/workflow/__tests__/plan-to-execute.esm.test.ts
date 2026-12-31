@@ -59,6 +59,7 @@ describe('a plan from the plan builder, run by workflow-execute', () => {
       issueTitle: 'Add an export button',
       issueDescription: '',
       issueNumber: 7,
+      branch: { name: 'feature/7', status: 'new' },
     });
     const planPath = getPlanPath(plan.id, root);
     fs.mkdirSync(path.dirname(planPath), { recursive: true });

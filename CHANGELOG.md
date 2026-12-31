@@ -69,6 +69,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A plan from `workflow-plan` keeps its workflow's approval gates**: the plan recorded only the workflow's phases, so `workflow-execute` never saw the rest of the workflow. A step listed in `autonomy.require_approval_for` ran without an approval, and `pause_before_release` did not pause
+  - The plan now carries every workflow field that `workflow-execute` reads: `autonomy`, `defaults`, `phase_defaults`, `result_handling`, `prompt`, `executor` and `phase_executors`. A plan made before this has none of them: make it again with `workflow-plan --force-new`
+  - JS SDK: new `toExecutorWorkflow` and `ExecutorWorkflow` hold the one list of these fields. The plan builder and `workflow-execute` both use it. The plan schema describes the fields
+  - The plan records the CLI's real version in `cli_version`, which was always `1.3.2`, and `fractary-faber --version` prints it, which printed `1.5.47`
+  - The plan records the branch `workflow-plan` created, `feature/<N>`, where it recorded `feat/<N>`. With `--no-branch` and no worktree, it records the branch that is checked out, with the status `ready`, and the command reports that branch too. When no branch is checked out, the plan names none
 - **workflow-plan reuses only the work item's own plan** (#278): the existing-plan check took any `plan.json` under `.fractary/faber/runs/` as the plan of the work item being planned. In a project that commits its run history, every new work item was skipped and reported as planned with another item's plan ID, and got no plan or "Workflow Plan Created" comment. This began when worktrees became opt-in (#192), since plans are then read from the project's own runs directory
   - The check reads only the path the work item's plan is written to, `runs/{org}-{project}-{work-id}/plan.json`, and reuses the plan there when its source or items name the work item. The plan ID comes from `AnthropicClient.getPlanId`, which `generatePlan` uses as well
   - A plan at that path that names another work item, or cannot be read, stops planning the item with an error that suggests `--force-new`, instead of being written over

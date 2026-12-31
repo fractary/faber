@@ -14,8 +14,9 @@ import Ajv from 'ajv';
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { Git, WorkflowResolver, type ResolvedWorkflow } from '@fractary/faber';
+import { Git, WorkflowResolver, toExecutorWorkflow, type ExecutorWorkflow } from '@fractary/faber';
 import { slugify } from '../utils/validation.js';
+import { getCliVersion } from './version.js';
 import type { LoadedFaberConfig } from '../types/config.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -35,6 +36,8 @@ interface GeneratePlanInput {
   issueTitle: string;
   issueDescription: string;
   issueNumber: number;
+  /** The branch the work happens on, or undefined when no branch is checked out */
+  branch: WorkflowPlanItem['branch'];
 }
 
 export interface WorkflowPlanItem {
@@ -47,7 +50,7 @@ export interface WorkflowPlanItem {
     url: string;
   };
   target_context: null;
-  branch: {
+  branch?: {
     name: string;
     status: 'new' | 'ready' | 'resume';
   };
@@ -81,8 +84,7 @@ export interface WorkflowPlan {
     id: string;
     resolved_at: string;
     inheritance_chain: string[];
-    phases: ResolvedWorkflow['phases'];
-  };
+  } & ExecutorWorkflow;
   autonomy: string;
   phases_to_run: string[] | null;
   step_to_run: string | null;
@@ -181,7 +183,7 @@ export class AnthropicClient {
       id: planId,
       created: now.toISOString(),
       created_by: 'cli',
-      cli_version: '1.3.2',
+      cli_version: getCliVersion(),
 
       metadata: {
         org: organization,
@@ -207,7 +209,7 @@ export class AnthropicClient {
         id: workflowConfig.id,
         resolved_at: now.toISOString(),
         inheritance_chain: workflowConfig.inheritance_chain,
-        phases: workflowConfig.phases,
+        ...toExecutorWorkflow(workflowConfig),
       },
 
       autonomy: workflowConfig.autonomy?.level || 'guarded',
@@ -225,10 +227,7 @@ export class AnthropicClient {
           url: `https://github.com/${organization}/${project}/issues/${input.issueNumber}`,
         },
         target_context: null,
-        branch: {
-          name: `feat/${input.issueNumber}`,
-          status: 'new',
-        },
+        branch: input.branch,
         worktree: null,
       }],
 

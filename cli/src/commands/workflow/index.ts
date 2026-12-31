@@ -22,6 +22,7 @@ import {
   WorkflowResolver,
   ExecutorRegistry,
   WorkflowExecutor,
+  toExecutorWorkflow,
   RunStateStore,
   parseRunId,
   getRunsDir,
@@ -844,16 +845,7 @@ export function createWorkflowExecuteCommand(): Command {
 
         // Execute
         const result = await executor.execute(
-          {
-            phases: plan.workflow.phases,
-            executor: workflowExecutor,
-            phase_executors: plan.workflow.phase_executors,
-            result_handling: plan.workflow.result_handling,
-            prompt: plan.workflow.prompt,
-            defaults: plan.workflow.defaults,
-            phase_defaults: plan.workflow.phase_defaults,
-            autonomy: plan.workflow.autonomy,
-          },
+          { ...toExecutorWorkflow(plan.workflow), executor: workflowExecutor },
           {
             workId,
             issue: issue ? { number: issue.number, title: issue.title, body: '' } : undefined,
