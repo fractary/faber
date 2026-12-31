@@ -15,6 +15,8 @@ export default {
     ],
   },
   testMatch: ['**/__tests__/**/*.test.ts'],
+  // These run as ES modules, with jest.esm.config.js
+  testPathIgnorePatterns: ['/node_modules/', '\\.esm\\.test\\.ts$'],
   collectCoverageFrom: [
     'src/**/*.ts',
     '!src/**/*.d.ts',
