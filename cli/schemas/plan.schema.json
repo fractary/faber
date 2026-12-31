@@ -24,7 +24,7 @@
     },
     "cli_version": {
       "type": "string",
-      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$",
       "description": "Version of CLI that created the plan (if created_by: cli)",
       "examples": ["3.4.0"]
     },
@@ -113,6 +113,35 @@
             "evaluate": { "$ref": "#/definitions/resolved_phase" },
             "release": { "$ref": "#/definitions/resolved_phase" }
           }
+        },
+        "autonomy": {
+          "$ref": "#/definitions/workflow_autonomy"
+        },
+        "defaults": {
+          "$ref": "#/definitions/runtime_defaults",
+          "description": "Default runtime configuration for every step in CLI runs"
+        },
+        "phase_defaults": {
+          "type": "object",
+          "description": "Runtime defaults per phase, keyed by phase name",
+          "additionalProperties": { "$ref": "#/definitions/runtime_defaults" }
+        },
+        "result_handling": {
+          "$ref": "#/definitions/result_handling",
+          "description": "Default result handling for all steps in all phases"
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Workflow-level system prompt for CLI runs"
+        },
+        "executor": {
+          "$ref": "#/definitions/step_executor",
+          "description": "Default executor for all steps (legacy provider-based routing)"
+        },
+        "phase_executors": {
+          "type": "object",
+          "description": "Executors per phase, keyed by phase name",
+          "additionalProperties": { "$ref": "#/definitions/step_executor" }
         }
       }
     },
@@ -256,6 +285,85 @@
           "enum": ["pre_step", "step", "post_step"],
           "description": "Position type within the phase"
         }
+      }
+    },
+    "workflow_autonomy": {
+      "type": "object",
+      "description": "The workflow's autonomy settings and approval gates, as resolved. The plan's top-level autonomy is the level only, and --autonomy can override it",
+      "properties": {
+        "level": {
+          "type": "string",
+          "description": "Autonomy level: dry-run, assisted, guarded or autonomous"
+        },
+        "description": { "type": "string" },
+        "require_approval_for": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Step IDs that run only after a person approves them"
+        },
+        "pause_before_release": {
+          "type": "boolean",
+          "description": "Pause for approval before the release phase starts"
+        },
+        "overrides": {
+          "type": "object",
+          "description": "Phase-specific autonomy overrides"
+        }
+      }
+    },
+    "runtime_defaults": {
+      "type": "object",
+      "description": "Runtime configuration that steps without their own inherit",
+      "properties": {
+        "prompt": { "type": "string" },
+        "model": { "type": "string" },
+        "harness": {
+          "type": "string",
+          "description": "Agentic harness: claude-code, opencode, codex or api"
+        },
+        "max_turns": { "type": "number" },
+        "max_budget_usd": { "type": "number" },
+        "allowed_tools": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "skills": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "mcp": {
+          "type": "object",
+          "description": "MCP server configurations, keyed by server name",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["command"],
+            "properties": {
+              "command": { "type": "string" },
+              "args": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            }
+          }
+        },
+        "permission_mode": {
+          "type": "string",
+          "description": "Permission mode of agent steps: default, acceptEdits, plan, dontAsk, auto or bypassPermissions"
+        }
+      }
+    },
+    "step_executor": {
+      "type": "object",
+      "required": ["provider"],
+      "description": "Executor configuration that routes steps to a provider and model",
+      "properties": {
+        "provider": { "type": "string" },
+        "model": { "type": "string" },
+        "base_url": { "type": "string" },
+        "api_key_env": { "type": "string" },
+        "max_tokens": { "type": "number" },
+        "temperature": { "type": "number" },
+        "system_prompt": { "type": "string" }
       }
     },
     "result_handling": {

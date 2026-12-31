@@ -25,6 +25,7 @@ import { createAuthCommand } from './commands/auth/index.js';
 import { createConfigCommand } from './commands/config.js';
 import { createRunsCommand } from './commands/runs.js';
 import { createEvalCommand } from './commands/eval.js';
+import { getCliVersion } from './lib/version.js';
 import { setAgentSdkLoader } from '@fractary/faber';
 
 // Agent steps import the Claude Agent SDK from the CLI's own dependencies.
@@ -37,8 +38,6 @@ if (process.stdout.isTTY) {
   (process.stdout as any)._handle?.setBlocking?.(true);
 }
 
-const version = '1.5.47';
-
 /**
  * Create and configure the main CLI program
  */
@@ -47,7 +46,7 @@ export function createFaberCLI(): Command {
 
   program
     .description('FABER development toolkit (workflow, work, repo, logs, auth)')
-    .version(version)
+    .version(getCliVersion())
     .enablePositionalOptions();
 
   // Global options

@@ -22,6 +22,7 @@ import {
   WorkflowResolver,
   ExecutorRegistry,
   WorkflowExecutor,
+  toExecutorWorkflow,
   RunStateStore,
   parseRunId,
   getRunsDir,
@@ -751,8 +752,9 @@ export function createWorkflowExecuteCommand(): Command {
         const workingDirectory = getPlanRoot(resolvedPath) ?? findProjectRoot();
 
         // Determine harness display
-        const defaultHarness = options.harness || plan.workflow.defaults?.harness || 'claude-code';
-        const defaultModel = options.model || plan.workflow.defaults?.model;
+        // The executor's order: the workflow's defaults come before --harness and --model
+        const defaultHarness = plan.workflow.defaults?.harness || options.harness || 'claude-code';
+        const defaultModel = plan.workflow.defaults?.model || options.model;
 
         if (!options.json) {
           console.log(chalk.blue.bold('FABER CLI-Native Workflow Execution'));
@@ -844,16 +846,7 @@ export function createWorkflowExecuteCommand(): Command {
 
         // Execute
         const result = await executor.execute(
-          {
-            phases: plan.workflow.phases,
-            executor: workflowExecutor,
-            phase_executors: plan.workflow.phase_executors,
-            result_handling: plan.workflow.result_handling,
-            prompt: plan.workflow.prompt,
-            defaults: plan.workflow.defaults,
-            phase_defaults: plan.workflow.phase_defaults,
-            autonomy: plan.workflow.autonomy,
-          },
+          { ...toExecutorWorkflow(plan.workflow), executor: workflowExecutor },
           {
             workId,
             issue: issue ? { number: issue.number, title: issue.title, body: '' } : undefined,

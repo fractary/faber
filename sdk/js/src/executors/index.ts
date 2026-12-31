@@ -63,6 +63,9 @@ export type { AgentSdkLoader } from './providers/claude-agent.js';
 // CLI entry point (for Claude Code Bash invocation)
 export { executeStepCli } from './cli-entry.js';
 
+// The workflow fields the executor reads, shared by plan builders and readers
+export { toExecutorWorkflow, type ExecutorWorkflow } from './plan-workflow.js';
+
 // Workflow executor
 export {
   WorkflowExecutor,

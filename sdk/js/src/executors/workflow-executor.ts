@@ -31,6 +31,7 @@ import type {
 } from './types.js';
 import { resolveRuntimeConfig, PERMISSION_MODES } from './types.js';
 import { ExecutorRegistry } from './registry.js';
+import type { ExecutorWorkflow } from './plan-workflow.js';
 import { applyStepResponse, findResponseBlock } from './step-response.js';
 import type { ClaudeAgentExecuteOptions } from './providers/claude-agent.js';
 import type {
@@ -248,20 +249,7 @@ export class WorkflowExecutor {
    * 4. Default → 'claude-agent' executor (Agent SDK)
    */
   async execute(
-    workflow: {
-      phases: ResolvedWorkflow['phases'];
-      executor?: StepExecutorConfig;
-      phase_executors?: Partial<Record<string, StepExecutorConfig>>;
-      result_handling?: StepResultHandling;
-      /** Workflow-level system prompt for CLI-native execution */
-      prompt?: string;
-      /** Default runtime configuration */
-      defaults?: WorkflowFileConfig['defaults'];
-      /** Per-phase runtime defaults */
-      phase_defaults?: WorkflowFileConfig['phase_defaults'];
-      /** Approval gates: require_approval_for, pause_before_release */
-      autonomy?: WorkflowAutonomyConfig;
-    },
+    workflow: ExecutorWorkflow,
     options: WorkflowExecuteOptions,
   ): Promise<WorkflowExecuteResult> {
     const startTime = Date.now();

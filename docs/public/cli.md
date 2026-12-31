@@ -223,7 +223,7 @@ fractary-faber workflow-plan [options]
 | `--work-label <labels>` | Comma-separated label filters (e.g., `"workflow:etl,status:approved"`) | |
 | `--workflow <name>` | Override workflow (default: read from issue `workflow:*` label) | |
 | `--no-worktree` | Skip worktree creation | |
-| `--no-branch` | Skip branch creation | |
+| `--no-branch` | Skip branch creation. Without a worktree, the plan records the branch that is checked out | |
 | `--skip-confirm` | Skip confirmation prompt | |
 | `--output <format>` | Output format: `text\|json\|yaml` | `text` |
 | `--json` | Output as JSON (shorthand for `--output json`) | |
