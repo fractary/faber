@@ -752,8 +752,9 @@ export function createWorkflowExecuteCommand(): Command {
         const workingDirectory = getPlanRoot(resolvedPath) ?? findProjectRoot();
 
         // Determine harness display
-        const defaultHarness = options.harness || plan.workflow.defaults?.harness || 'claude-code';
-        const defaultModel = options.model || plan.workflow.defaults?.model;
+        // The executor's order: the workflow's defaults come before --harness and --model
+        const defaultHarness = plan.workflow.defaults?.harness || options.harness || 'claude-code';
+        const defaultModel = plan.workflow.defaults?.model || options.model;
 
         if (!options.json) {
           console.log(chalk.blue.bold('FABER CLI-Native Workflow Execution'));

@@ -51,7 +51,8 @@ describe('the branch workflow-plan records', () => {
   let log: jest.SpiedFunction<typeof console.log>;
 
   function git(...args: string[]): string {
-    const identity = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com'];
+    // The machine's own git settings stay out of the test: a fixed identity, no signing
+    const identity = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false'];
     return execFileSync('git', [...identity, ...args], { cwd: root, encoding: 'utf-8' }).trim();
   }
 
