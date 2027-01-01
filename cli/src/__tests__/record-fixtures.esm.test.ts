@@ -38,6 +38,17 @@ function errorsOf(schema: string, value: unknown) {
   return validate.errors ?? null;
 }
 
+/** The lines of an event log: the event of each, or undefined where the line is not JSON */
+function readLog(file: string) {
+  return fs.readFileSync(file, 'utf-8').trimEnd().split('\n').map((line) => {
+    try {
+      return JSON.parse(line);
+    } catch {
+      return undefined;
+    }
+  });
+}
+
 /** Every file under a folder, relative to it, with forward slashes */
 function filesUnder(dir: string, prefix = ''): string[] {
   return fs.readdirSync(path.join(dir, prefix), { withFileTypes: true }).flatMap((entry) => {
@@ -79,15 +90,66 @@ describe('the sample records', () => {
 
   it.each(index.filter((entry) => entry.path.endsWith('.jsonl')))('$path is valid but for the lines $invalid_lines', (entry) => {
     const file = path.join(FIXTURES, entry.path);
-    const events = fs.readFileSync(file, 'utf-8').trimEnd().split('\n').map((line) => JSON.parse(line));
-    const invalid = events.flatMap((event, i) => (errorsOf(entry.schema ?? '', event) ? [i + 1] : []));
+    const events = readLog(file);
+    // A line that is not JSON matches no schema either
+    const invalid = events.flatMap((event, i) => (event === undefined || errorsOf(entry.schema ?? '', event) ? [i + 1] : []));
     expect(invalid).toEqual(entry.invalid_lines);
     expect(entry.valid).toBe(invalid.length === 0);
 
-    // It holds the event files beside it, in the order of their names
+    // A log that the gateway consolidated holds the event files beside it, in the order of their names
     const folder = path.join(path.dirname(file), 'events');
+    if (!fs.existsSync(folder)) return;
     const files = fs.readdirSync(folder).filter((name) => name.endsWith('.json')).sort();
     expect(events).toEqual(files.map((name) => readJson(path.join(folder, name))));
+  });
+
+  it.each(index.filter((entry) => entry.path.startsWith('version-1/') && entry.path.endsWith('.jsonl')))('$path says what its state says', (entry) => {
+    const file = path.join(FIXTURES, entry.path);
+    const events = readLog(file);
+    const state = readJson(path.join(path.dirname(path.dirname(file)), `state-${path.basename(path.dirname(file))}.json`));
+    expect(events.map((event) => [event.event_id, event.run_id, event.source]))
+      .toEqual(events.map((_event, i) => [i + 1, state.run_id, 'runner']));
+    const times = events.map((event) => event.timestamp);
+    expect(times).toEqual([...times].sort());
+    expect(times[0]).toBe(state.started_at);
+
+    // The state of each step that the runner ran is that of the step's last attempt
+    const last = new Map(events.filter((event) => /^step_(start|complete|error)$/.test(event.type)).map((event) => [`${event.phase}:${event.step}`, event]));
+    for (const [id, event] of last) {
+      const [phase, step] = id.split(':');
+      const { attempts, result, duration_ms, started_at, completed_at, cost_usd, tokens_used } = state.phases[phase].steps[step];
+      const { metadata } = event;
+      expect({ id, attempt: metadata.attempt, result: metadata.result, cost: metadata.cost_usd, tokens: metadata.tokens_used, duration: event.duration_ms, at: event.timestamp })
+        .toEqual({ id, attempt: attempts, result, cost: cost_usd, tokens: tokens_used, duration: duration_ms, at: completed_at ?? started_at });
+    }
+
+    const ending = events.at(-1);
+    if (['completed', 'failed'].includes(state.status) && state.writer.name === 'runner') {
+      const { status: run_status, steps_completed: done, cost_usd, tokens_used, failure_recoveries = [] } = state;
+      expect(ending.metadata).toEqual({ run_status, steps_completed: done.length, cost_usd, tokens_used, failure_recoveries: failure_recoveries.length });
+    } else {
+      // The runner never saw these runs end
+      expect(ending.type).toBe({ awaiting_approval: 'approval_request', in_progress: 'step_start', completed: 'step_error' }[state.status as string]);
+    }
+  });
+
+  it('hold an event log that a careless reader gets wrong', () => {
+    const entry = index.find((e) => e.path.startsWith('hostile/') && e.path.endsWith('.jsonl'));
+    const file = path.join(FIXTURES, entry?.path ?? '');
+    const events = readLog(file);
+    expect(fs.readFileSync(file, 'utf-8').endsWith('\n')).toBe(false);
+    expect(events.at(-1)).toBeUndefined();
+    expect(events.some((event) => Array.isArray(event))).toBe(true);
+
+    const ids = events.flatMap((event) => event?.event_id ?? []);
+    expect(ids).not.toEqual([...ids].sort());
+    expect(new Set(ids).size).toBeLessThan(ids.length);
+
+    // Only the lines that the runner wrote, and that match the schema, say how the step ended
+    const ended = events.filter((event) => /^step_(complete|error)$/.test(event?.type));
+    expect(ended.map((event) => [event.source, event.status])).toEqual([['runner', 'failed'], ['workflow-run', 'completed']]);
+    const claim = events.find((event) => event?.type === 'workflow_complete');
+    expect(claim).toMatchObject({ source: 'runner', user: expect.any(String), message: expect.any(String), artifacts: expect.any(Array) });
   });
 
   it.each(index.filter((entry) => entry.shape === 'unreadable'))('$path cannot be read', (entry) => {
