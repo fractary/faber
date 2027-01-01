@@ -1,550 +1,373 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "FABER Workflow State Schema",
-  "description": "Schema for tracking current workflow execution state",
+  "$id": "https://raw.githubusercontent.com/fractary/faber/main/records/schemas/state.schema.json",
+  "title": "FABER Run State Schema",
+  "description": "The state file of one run, state-{run_suffix}.json, version 1. Generated from the RunRecord type in sdk/js/src/state/run-state.ts by sdk/js/scripts/generate-state-schema.js. Do not edit it by hand: change the type and run `npm run generate:schema` in sdk/js.",
   "type": "object",
-  "required": ["target", "workflow_version", "status", "started_at"],
+  "required": [
+    "record_version",
+    "writer",
+    "run_id",
+    "plan_id",
+    "work_id",
+    "workflow_id",
+    "status",
+    "current_phase",
+    "current_step_id",
+    "phases",
+    "steps_completed",
+    "artifacts",
+    "started_at",
+    "updated_at"
+  ],
+  "additionalProperties": true,
   "properties": {
-    "target": {
+    "record_version": {
+      "description": "Version of the record. A record without one is version 0: what FABER wrote before version 1",
+      "const": 1
+    },
+    "writer": {
+      "description": "What wrote the record. A record that names no writer is read as self-reported",
+      "$ref": "#/definitions/RunWriter"
+    },
+    "run_id": {
+      "description": "The run, as `{plan_id}-run-{run_suffix}`. The suffix is the time the run was created, in UTC",
       "type": "string",
-      "description": "What is being worked on - artifact name, module, dataset, or description"
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*-run-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}Z(-[0-9]+)?$"
+    },
+    "plan_id": {
+      "description": "The plan the run executes",
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
     },
     "work_id": {
-      "type": ["string", "null"],
-      "description": "Work item identifier (optional - provides issue context)"
+      "type": [
+        "string",
+        "null"
+      ]
     },
-    "issue_number": {
-      "type": "string",
-      "description": "External issue number (e.g., GitHub issue #123)"
-    },
-    "workflow_version": {
-      "type": "string",
-      "description": "FABER workflow version (e.g., '2.0')"
-    },
-    "config_hash": {
-      "type": "string",
-      "description": "Hash of configuration file for consistency checking"
+    "workflow_id": {
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "status": {
-      "type": "string",
-      "enum": ["in_progress", "paused", "completed", "failed", "cancelled"],
-      "description": "Overall workflow status"
+      "$ref": "#/definitions/RunStatus"
     },
     "current_phase": {
-      "type": "string",
-      "enum": ["frame", "architect", "build", "evaluate", "release", "none"],
-      "description": "Current phase being executed"
-    },
-    "current_step": {
-      "type": "string",
-      "description": "Current sub-step name within phase"
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "current_step_id": {
-      "type": "string",
-      "pattern": "^(frame|architect|build|evaluate|release):[a-z][a-z0-9-]*$",
-      "description": "Full step identifier in format 'phase:step-name' (e.g., 'build:implement')"
-    },
-    "additional_instructions": {
-      "type": ["string", "null"],
-      "description": "Custom prompt content provided via --prompt argument"
-    },
-    "started_at": {
-      "type": "string",
-      "format": "date-time",
-      "description": "Workflow start timestamp (ISO 8601)"
-    },
-    "updated_at": {
-      "type": "string",
-      "format": "date-time",
-      "description": "Last update timestamp (ISO 8601)"
-    },
-    "last_event_id": {
-      "type": "integer",
-      "minimum": 0,
-      "description": "Most recent event ID for cross-validation with event log"
-    },
-    "completed_at": {
-      "type": "string",
-      "format": "date-time",
-      "description": "Workflow completion timestamp (ISO 8601)"
+      "description": "Step being executed, as `{phase}:{step_id}`",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "phases": {
       "type": "object",
-      "description": "Phase-level state tracking",
-      "properties": {
-        "frame": {
-          "$ref": "#/definitions/phase_state"
-        },
-        "architect": {
-          "$ref": "#/definitions/phase_state"
-        },
-        "build": {
-          "$ref": "#/definitions/phase_state"
-        },
-        "evaluate": {
-          "$ref": "#/definitions/phase_state"
-        },
-        "release": {
-          "$ref": "#/definitions/phase_state"
-        }
-      }
-    },
-    "pending_approvals": {
-      "type": "array",
-      "description": "Pending approval requests",
-      "items": {
-        "type": "object",
-        "properties": {
-          "phase": {
-            "type": "string"
-          },
-          "reason": {
-            "type": "string"
-          },
-          "requested_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        }
-      }
-    },
-    "errors": {
-      "type": "array",
-      "description": "Errors encountered during workflow",
-      "items": {
-        "type": "object",
-        "properties": {
-          "phase": {
-            "type": "string"
-          },
-          "step": {
-            "type": "string"
-          },
-          "error": {
-            "type": "string"
-          },
-          "timestamp": {
-            "type": "string",
-            "format": "date-time"
-          }
-        }
-      }
-    },
-    "retries": {
-      "type": "object",
-      "description": "Retry tracking per phase",
       "additionalProperties": {
-        "type": "integer"
+        "$ref": "#/definitions/RunPhaseState"
+      }
+    },
+    "steps_completed": {
+      "description": "Completed steps, as `{phase}:{step_id}`",
+      "type": "array",
+      "items": {
+        "type": "string"
       }
     },
     "artifacts": {
       "type": "object",
-      "description": "Artifacts created during workflow",
-      "properties": {
-        "branch": {
-          "type": "string"
-        },
-        "spec_path": {
-          "type": "string"
-        },
-        "commits": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "pr_number": {
-          "type": "string"
-        },
-        "pr_url": {
-          "type": "string"
-        }
+      "additionalProperties": {}
+    },
+    "started_at": {
+      "$ref": "#/definitions/RunTimestamp"
+    },
+    "updated_at": {
+      "$ref": "#/definitions/RunTimestamp"
+    },
+    "completed_at": {
+      "$ref": "#/definitions/RunTimestamp"
+    },
+    "error": {
+      "type": "string"
+    },
+    "pause_reason": {
+      "type": "string"
+    },
+    "awaiting_approval": {
+      "description": "The step the run is waiting for a person to approve",
+      "$ref": "#/definitions/RunApprovalWait"
+    },
+    "failure_recoveries": {
+      "description": "How step failures were handled by `on_failure: retry` or a handler",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/RunFailureRecovery"
       }
     },
-    "metadata": {
-      "type": "object",
-      "description": "Additional workflow metadata",
-      "properties": {
-        "autonomy_level": {
-          "type": "string",
-          "enum": ["dry-run", "assist", "guarded", "autonomous"]
-        },
-        "manager_skill": {
-          "type": "string"
-        },
-        "director_skill": {
-          "type": "string"
-        }
-      }
+    "cost_usd": {
+      "description": "Cost in USD of every session in the run that reported one: each attempt of each step and each on_failure handler, across resumes",
+      "type": "number"
     },
-    "sessions": {
-      "type": "object",
-      "description": "Session tracking for cross-session and cross-environment workflow execution",
-      "properties": {
-        "current_session_id": {
-          "type": "string",
-          "description": "Current Claude session identifier"
-        },
-        "session_history": {
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/session_record"
-          },
-          "description": "Historical record of all sessions that contributed to this workflow run"
-        },
-        "total_sessions": {
-          "type": "integer",
-          "description": "Total number of sessions (current + historical)"
-        },
-        "last_session_end": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Timestamp of last session end (ISO 8601)"
-        },
-        "last_session_end_reason": {
-          "type": "string",
-          "description": "Reason for last session end (e.g., 'other', 'user_exit', 'timeout')"
-        }
-      }
-    },
-    "continuation_note": {
-      "$ref": "#/definitions/continuation_note",
-      "description": "Session continuation context written by hooks (Tier 1) or agents (Tier 2) for cross-session recovery"
-    },
-    "context_metadata": {
-      "type": "object",
-      "description": "Metadata about loaded context artifacts for debugging and optimization",
-      "properties": {
-        "last_artifact_reload": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Timestamp of last artifact reload (ISO 8601)"
-        },
-        "reload_count": {
-          "type": "integer",
-          "description": "Total number of context reload operations"
-        },
-        "compaction_events": {
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/compaction_event"
-          },
-          "description": "Record of detected context compaction events"
-        },
-        "artifacts_in_context": {
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/artifact_load_record"
-          },
-          "description": "Currently loaded artifacts with load metadata"
-        }
-      }
-    },
-    "worktree": {
-      "type": "object",
-      "description": "Git worktree metadata (if workflow is running in a dedicated worktree)",
-      "properties": {
-        "path": {
-          "type": "string",
-          "description": "Absolute or relative path to the worktree directory"
-        },
-        "created_by": {
-          "type": "string",
-          "enum": ["fractary-faber", "manual", "unknown"],
-          "description": "Who created this worktree (fractary-faber = auto-created, manual = user-created)"
-        },
-        "created_at": {
-          "type": "string",
-          "format": "date-time",
-          "description": "When the worktree was created (ISO 8601)"
-        },
-        "auto_cleanup": {
-          "type": "boolean",
-          "description": "Whether this worktree should be automatically cleaned up after workflow completion"
-        },
-        "branch": {
-          "type": "string",
-          "description": "Git branch associated with this worktree"
-        }
-      },
-      "required": ["path"]
+    "tokens_used": {
+      "description": "Tokens used by every session in the run that reported them",
+      "$ref": "#/definitions/RunTokens"
     }
   },
   "definitions": {
-    "phase_state": {
+    "RunWriter": {
+      "description": "What wrote a run's record",
       "type": "object",
-      "description": "State of a single workflow phase",
+      "required": [
+        "name",
+        "version"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "name": {
+          "description": "`runner` when the runner's code wrote the record",
+          "type": "string"
+        },
+        "version": {
+          "description": "Version of the writer. For the runner, the version of the SDK that created the record",
+          "type": "string"
+        }
+      }
+    },
+    "RunStatus": {
+      "description": "Overall status of a run",
+      "type": "string",
+      "enum": [
+        "in_progress",
+        "paused",
+        "awaiting_approval",
+        "completed",
+        "failed"
+      ]
+    },
+    "RunPhaseState": {
+      "description": "Persisted state of one phase",
+      "type": "object",
+      "required": [
+        "status",
+        "steps",
+        "retry_count"
+      ],
+      "additionalProperties": true,
       "properties": {
         "status": {
-          "type": "string",
-          "enum": ["pending", "in_progress", "completed", "failed", "skipped"],
-          "description": "Phase status"
+          "$ref": "#/definitions/RunPhaseStatus"
+        },
+        "enabled": {
+          "description": "Present and false when the phase is disabled in the plan's workflow",
+          "type": "boolean"
+        },
+        "steps": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/RunStepState"
+          }
+        },
+        "retry_count": {
+          "type": "number"
         },
         "started_at": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Phase start timestamp"
+          "$ref": "#/definitions/RunTimestamp"
         },
         "completed_at": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Phase completion timestamp"
-        },
-        "current_step": {
-          "type": "string",
-          "description": "Current sub-step name within phase"
-        },
-        "current_step_id": {
-          "type": "string",
-          "description": "Full step identifier in format 'phase:step-name'"
-        },
-        "completed_steps": {
-          "type": "array",
-          "description": "List of completed sub-step names",
-          "items": {
-            "type": "string"
-          }
-        },
-        "completed_step_ids": {
-          "type": "array",
-          "description": "List of completed step IDs in format 'phase:step-name'",
-          "items": {
-            "type": "string"
-          }
-        },
-        "step_events": {
-          "type": "object",
-          "description": "Maps step IDs to their event IDs for cross-validation with immutable event log",
-          "additionalProperties": {
-            "type": "integer"
-          }
-        },
-        "artifacts": {
-          "type": "array",
-          "description": "Artifacts created in this phase",
-          "items": {
-            "type": "string"
-          }
-        },
-        "hooks_executed": {
-          "type": "object",
-          "description": "Hooks executed in this phase",
-          "properties": {
-            "pre": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            "post": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            }
-          }
+          "$ref": "#/definitions/RunTimestamp"
         },
         "error": {
-          "type": "string",
-          "description": "Error message if phase failed"
+          "type": "string"
         }
       }
     },
-    "session_record": {
+    "RunPhaseStatus": {
+      "description": "Status of a phase within a run",
+      "type": "string",
+      "enum": [
+        "pending",
+        "in_progress",
+        "completed",
+        "failed",
+        "skipped"
+      ]
+    },
+    "RunStepState": {
+      "description": "Persisted state of one step",
       "type": "object",
-      "description": "Record of a single session's contribution to the workflow",
-      "required": ["session_id", "started_at"],
+      "required": [
+        "status"
+      ],
+      "additionalProperties": true,
       "properties": {
-        "session_id": {
-          "type": "string",
-          "description": "Unique session identifier"
+        "status": {
+          "$ref": "#/definitions/RunStepStatus"
         },
         "started_at": {
+          "$ref": "#/definitions/RunTimestamp"
+        },
+        "completed_at": {
+          "$ref": "#/definitions/RunTimestamp"
+        },
+        "attempts": {
+          "description": "Number of times the step has been started in this run",
+          "type": "number"
+        },
+        "result": {
+          "description": "Result status reported by the step's executor",
           "type": "string",
-          "format": "date-time",
-          "description": "Session start timestamp (ISO 8601)"
+          "enum": [
+            "success",
+            "warning",
+            "failure"
+          ]
         },
-        "ended_at": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Session end timestamp (ISO 8601)"
+        "error": {
+          "description": "Why the step failed, without its output: the state file is committed",
+          "type": "string"
         },
-        "phases_completed": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "enum": ["frame", "architect", "build", "evaluate", "release"]
-          },
-          "description": "Phases completed during this session"
+        "reason": {
+          "description": "Why the result did not come from a valid response block, e.g. `no_response_block`",
+          "type": "string"
         },
-        "environment": {
-          "type": "object",
-          "description": "Environment metadata for cross-machine tracking",
-          "properties": {
-            "hostname": {
-              "type": "string",
-              "description": "Machine hostname"
-            },
-            "platform": {
-              "type": "string",
-              "description": "Operating system platform (e.g., 'linux', 'darwin', 'win32')"
-            },
-            "cwd": {
-              "type": "string",
-              "description": "Current working directory at session start"
-            },
-            "git_commit": {
-              "type": "string",
-              "description": "Git commit hash at session start"
-            }
-          }
+        "duration_ms": {
+          "type": "number"
         },
-        "artifacts_loaded": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Artifact IDs loaded during this session"
+        "cost_usd": {
+          "description": "Cost in USD of the step's sessions, across all its attempts, when the provider reports it",
+          "type": "number"
         },
-        "summary_path": {
-          "type": "string",
-          "description": "Path to session summary file (if exists)"
+        "tokens_used": {
+          "description": "Tokens used by the step's sessions, across all its attempts, when the provider reports them",
+          "$ref": "#/definitions/RunTokens"
+        },
+        "approved_at": {
+          "description": "When a person approved running this step (approval gates)",
+          "$ref": "#/definitions/RunTimestamp"
         }
       }
     },
-    "compaction_event": {
+    "RunStepStatus": {
+      "description": "Status of a step within a run",
+      "type": "string",
+      "enum": [
+        "pending",
+        "in_progress",
+        "completed",
+        "failed",
+        "skipped"
+      ]
+    },
+    "RunTimestamp": {
+      "description": "A moment in UTC, as ISO 8601",
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "RunTokens": {
+      "description": "Token counts of one or more sessions",
       "type": "object",
-      "description": "Record of a context compaction event",
-      "required": ["detected_at"],
+      "required": [
+        "input",
+        "output"
+      ],
+      "additionalProperties": true,
       "properties": {
-        "detected_at": {
-          "type": "string",
-          "format": "date-time",
-          "description": "When compaction was detected (ISO 8601)"
+        "input": {
+          "type": "number"
         },
-        "phase": {
-          "type": "string",
-          "description": "Phase during which compaction occurred"
-        },
-        "step": {
-          "type": "string",
-          "description": "Step during which compaction occurred"
-        },
-        "action_taken": {
-          "type": "string",
-          "enum": ["reload_critical_artifacts", "none", "manual_trigger"],
-          "description": "Action taken in response to compaction"
+        "output": {
+          "type": "number"
         }
       }
     },
-    "continuation_note": {
+    "RunApprovalWait": {
+      "description": "A step a run stopped before, until a person approves it",
       "type": "object",
-      "description": "Context snapshot for session continuation — written by hooks (Tier 1: machine data only) or agents (Tier 2: includes working_on/context_hints)",
-      "required": ["saved_at", "saved_by", "trigger"],
+      "required": [
+        "phase",
+        "step_id",
+        "reason",
+        "since"
+      ],
+      "additionalProperties": true,
       "properties": {
-        "saved_at": {
-          "type": "string",
-          "format": "date-time",
-          "description": "When this note was written (ISO 8601)"
-        },
-        "saved_by": {
-          "type": "string",
-          "enum": ["hook:pre-compact", "hook:session-end", "agent:session-saver"],
-          "description": "Who wrote this note — determines tier (hook = Tier 1, agent = Tier 2)"
-        },
-        "trigger": {
-          "type": "string",
-          "enum": ["compaction", "session_end", "manual"],
-          "description": "What triggered the note"
-        },
         "phase": {
-          "type": "string",
-          "description": "Current workflow phase when note was written"
-        },
-        "step": {
-          "type": "string",
-          "description": "Current step name when note was written"
+          "type": "string"
         },
         "step_id": {
-          "type": "string",
-          "description": "Full step identifier (e.g., 'build:implement')"
+          "type": "string"
         },
-        "working_on": {
-          "type": ["string", "null"],
-          "description": "Tier 2 only: Natural language summary of current work (1-3 sentences)"
+        "reason": {
+          "description": "Why the step needs approval",
+          "type": "string"
         },
-        "key_files": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Tier 2 only: Files actively being edited/read"
-        },
-        "artifact_paths": {
-          "type": "object",
-          "description": "Key artifact paths from workflow state",
-          "properties": {
-            "spec_path": {
-              "type": "string"
-            },
-            "branch": {
-              "type": "string"
-            },
-            "pr_number": {
-              "type": "string"
-            },
-            "pr_url": {
-              "type": "string"
-            }
-          }
-        },
-        "git_state": {
-          "type": "object",
-          "description": "Git state snapshot at time of note",
-          "properties": {
-            "commit": {
-              "type": "string"
-            },
-            "branch": {
-              "type": "string"
-            },
-            "has_uncommitted": {
-              "type": "boolean"
-            }
-          }
-        },
-        "context_hints": {
-          "type": ["string", "null"],
-          "description": "Tier 2 only: Guidance for next session on what to prioritize"
+        "since": {
+          "$ref": "#/definitions/RunTimestamp"
         }
       }
     },
-    "artifact_load_record": {
+    "RunFailureRecovery": {
+      "description": "How a step failure was handled: the step ran again, or the run stopped",
       "type": "object",
-      "description": "Record of an artifact load operation",
-      "required": ["artifact_id", "loaded_at", "load_trigger"],
+      "required": [
+        "step",
+        "attempt",
+        "action",
+        "reason",
+        "timestamp"
+      ],
+      "additionalProperties": true,
       "properties": {
-        "artifact_id": {
-          "type": "string",
-          "description": "Unique artifact identifier from workflow config"
+        "step": {
+          "description": "The failed step, as `{phase}:{step_id}`",
+          "type": "string"
         },
-        "loaded_at": {
-          "type": "string",
-          "format": "date-time",
-          "description": "When artifact was loaded (ISO 8601)"
+        "attempt": {
+          "description": "The attempt that failed",
+          "type": "number"
         },
-        "load_trigger": {
-          "type": "string",
-          "enum": ["session_start", "phase_transition", "manual", "compaction_detected"],
-          "description": "What triggered this load"
+        "handler": {
+          "description": "The on_failure handler (slash command) that ran, if any",
+          "type": "string"
         },
-        "source": {
+        "handler_status": {
+          "description": "The status the handler reported",
           "type": "string",
-          "description": "Source path or command used to load artifact"
+          "enum": [
+            "success",
+            "warning",
+            "failure"
+          ]
         },
-        "size_bytes": {
-          "type": "integer",
-          "description": "Size of loaded artifact in bytes (for optimization tracking)"
+        "handler_cost_usd": {
+          "description": "Cost in USD of the handler's session, when the provider reports it",
+          "type": "number"
+        },
+        "handler_tokens_used": {
+          "description": "Tokens used by the handler's session, when the provider reports them",
+          "$ref": "#/definitions/RunTokens"
+        },
+        "action": {
+          "description": "retry: the step ran again; stop: the run stopped",
+          "type": "string",
+          "enum": [
+            "retry",
+            "stop"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "timestamp": {
+          "$ref": "#/definitions/RunTimestamp"
         }
       }
     }

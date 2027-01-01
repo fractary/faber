@@ -1,0 +1,136 @@
+/**
+ * @fractary/faber - Record Schema Tests
+ *
+ * The schemas in records/ say what the code says: the state types of this SDK,
+ * and the Event Gateway's event.
+ */
+
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { spawnSync } from 'child_process';
+import { fileURLToPath } from 'url';
+
+// ESM-compatible __dirname (this package is "type": "module").
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '../../../../..');
+const GENERATOR = path.join(REPO_ROOT, 'sdk', 'js', 'scripts', 'generate-state-schema.js');
+
+const read = (file: string): string => fs.readFileSync(path.join(REPO_ROOT, file), 'utf-8');
+const readJson = (file: string): any => JSON.parse(read(file));
+const generate = (...args: string[]): { status: number | null; stdout: string; stderr: string } =>
+  spawnSync(process.execPath, [GENERATOR, ...args], { encoding: 'utf-8' });
+
+describe('the state schema', () => {
+  it('is what the script generates from the state types now', () => {
+    const { status, stderr } = generate('--check');
+    expect({ status, stderr }).toEqual({ status: 0, stderr: '' });
+  });
+
+  it('has an equal copy in the plugin', () => {
+    expect(readJson('plugins/faber/config/state.schema.json')).toEqual(readJson('records/schemas/state.schema.json'));
+  });
+
+  it('requires version 1 and a writer', () => {
+    const schema = readJson('records/schemas/state.schema.json');
+    expect(schema.required).toEqual(expect.arrayContaining(['record_version', 'writer']));
+    expect(schema.properties.record_version.const).toBe(1);
+    expect(schema.definitions.RunWriter.required).toEqual(['name', 'version']);
+  });
+});
+
+describe('the state schema generator', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'faber-state-schema-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  function generateFrom(source: string): ReturnType<typeof generate> {
+    const file = path.join(dir, 'types.ts');
+    fs.writeFileSync(file, source);
+    return generate('--source', file);
+  }
+
+  it('maps the constructs it knows', () => {
+    const { stdout } = generateFrom(`
+      interface Base {
+        /**
+         * An ID
+         * @pattern ^a$
+         */
+        id?: string;
+        n: number;
+      }
+      type Level = 'low' | 'high';
+      export interface RunRecord extends Base {
+        id: string; level: Level; code: 1 | 2; flag?: boolean; note: string | null;
+        list: Level[]; map: Record<string, unknown>;
+      }
+    `);
+    const schema = JSON.parse(stdout);
+    expect(schema.required).toEqual(['id', 'n', 'level', 'code', 'note', 'list', 'map']);
+    expect(schema.properties).toEqual({
+      // Narrowed by RunRecord: the description stays, the pattern goes with the type it was on
+      id: { description: 'An ID', type: 'string' },
+      n: { type: 'number' },
+      level: { $ref: '#/definitions/Level' },
+      code: { type: 'number', enum: [1, 2] },
+      flag: { type: 'boolean' },
+      note: { type: ['string', 'null'] },
+      list: { type: 'array', items: { $ref: '#/definitions/Level' } },
+      map: { type: 'object', additionalProperties: {} },
+    });
+    expect(schema.definitions).toEqual({ Level: { type: 'string', enum: ['low', 'high'] } });
+  });
+
+  it.each([
+    ['a mixed union', 'when: string | number'],
+    ['a type from elsewhere', 'when: Date'],
+    ['an inline object', 'when: { at: string }'],
+    ['an intersection', 'when: string & { brand: 1 }'],
+    ['a method', 'when(): string'],
+    ['an index signature', '[key: string]: string'],
+    ['a JSDoc tag it does not know', '/** @minimum 1 */ when: number'],
+    ['a pattern on a number', '/** @pattern ^1 */ when: number'],
+  ])('stops at %s', (_what, member) => {
+    const { status, stdout, stderr } = generateFrom(`export interface RunRecord {\n  ${member};\n}`);
+    expect(status).toBe(1);
+    expect(stdout).toBe('');
+    expect(stderr).toContain('types.ts:2: ');
+  });
+});
+
+describe('the event schema', () => {
+  /** A list of strings that the gateway's types.ts declares as `export const <name> = [...] as const` */
+  function gatewayList(name: string): string[] {
+    const body = new RegExp(`export const ${name} = \\[([^\\]]*)\\] as const;`).exec(read('mcp/server/src/types.ts'))?.[1];
+    if (!body) throw new Error(`mcp/server/src/types.ts has no list ${name}`);
+    return [...body.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  }
+
+  it.each([
+    ['type', 'EventTypes'],
+    ['phase', 'Phases'],
+    ['status', 'EventStatuses'],
+  ])('lists every %s the Event Gateway knows, and no other', (property, list) => {
+    const expected = gatewayList(list);
+    expect(expected.length).toBeGreaterThan(0);
+    expect(readJson('records/schemas/event.schema.json').properties[property].enum).toEqual(expected);
+    // The plugin's event schema also lists null as a phase
+    const plugin: Array<string | null> = readJson('plugins/faber/schemas/event.schema.json').properties[property].enum;
+    expect(plugin.filter((value) => value !== null)).toEqual(expected);
+  });
+
+  it('has the fields of FaberEvent, with the same ones required', () => {
+    const body = /export interface FaberEvent \{([^}]*)\}/.exec(read('mcp/server/src/types.ts'))?.[1] ?? '';
+    const fields = [...body.matchAll(/^\s*(\w+)(\??):/gm)];
+    const schema = readJson('records/schemas/event.schema.json');
+    expect(Object.keys(schema.properties)).toEqual(fields.map((field) => field[1]));
+    expect(schema.required).toEqual(fields.filter((field) => !field[2]).map((field) => field[1]));
+  });
+});
