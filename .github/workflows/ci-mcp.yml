@@ -55,17 +55,19 @@ jobs:
         run: npm test
         working-directory: ./mcp/server
 
+      # Build from an empty dist, so a file whose source is gone shows as deleted
       - name: Build
-        run: npm run build
+        run: npm run clean && npm run build
         working-directory: ./mcp/server
 
-      # dist is committed, so it must match the source
+      # dist is committed, so it must match the source. File modes are not
+      # compared: a fresh build does not mark dist/server.js as executable
       - name: Committed dist matches the build
         run: |
-          changed=$(git status --porcelain -- mcp/server/dist)
+          changed=$(git -c core.fileMode=false status --porcelain -- mcp/server/dist)
           if [ -n "$changed" ]; then
-            echo "::error::mcp/server/dist differs from a fresh build. Run 'npm run build' in mcp/server and commit dist"
+            echo "::error::mcp/server/dist differs from a fresh build. Run 'npm run clean && npm run build' in mcp/server, keep dist/server.js executable, and commit dist"
             echo "$changed"
-            git diff --stat -- mcp/server/dist
+            git -c core.fileMode=false diff --stat -- mcp/server/dist
             exit 1
           fi
