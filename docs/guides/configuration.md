@@ -144,7 +144,7 @@ At the end of every step attempt and each time a run stops, `workflow-execute` s
 | `push` | The ref is pushed to the remote `origin` after each save. When that fails, the command warns, the run goes on, and the next save pushes everything |
 | `required` | As `push`, but no step starts until the last save is on the code host. When it cannot be pushed, the run stops as `failed`, and can be resumed. Use it on a machine that is deleted after the run |
 
-`FABER_RUNS_SAVE` in the environment takes the config's place, so a machine can set it without a config file. Any other value is refused before the run starts. The config is read in the root that the plan belongs to, and in the main checkout when that is a linked worktree without one. When it is there and cannot be read, the run goes on, its record stays on this machine, and both the command and the run's log say so. A machine that must not lose a record should use the variable.
+`FABER_RUNS_SAVE` in the environment takes the config's place, so a machine can set it without a config file. Any other value is refused before the run starts. The config is read in the root that the plan belongs to, and, when that is in a linked worktree and has none, in the same project's root in the main checkout. The config of another folder, such as the repository's root for a project in a subfolder, does not count. When it is there and cannot be read, the run goes on, its record stays on this machine, and both the command and the run's log say so. A machine that must not lose a record should use the variable.
 
 - **A pushed record is as public as the repository.** It holds costs, models, the work item's title, the prompts of the steps and, unless `approver_name` is `false`, who approved a step. It holds no step output: see [Archive of run detail](#archive-of-run-detail) for that.
 - The push also carries the commits of the work that the code host does not have yet, without a branch for them. Changes that are not committed are counted in the record, and are not saved.
@@ -153,6 +153,16 @@ At the end of every step attempt and each time a run stops, `workflow-execute` s
 - A push may take 120 seconds. With a code host that never answers, a run can take up to 4 minutes to stop after its last step, and up to 6 with `required` when pushes fail slowly.
 
 **One runner at a time.** A run does not start while another runner has it: one that is alive on this machine, or one that saved the run where this copy of its record lacks it. With `push` and `required`, `origin` is asked for that first. The command then exits with code 1, runs no step and leaves the record as it is. Resume the run where it ran last. A runner that finds out later that another one continued the run stops, and leaves the other's saves as they are. Its clone then has saves that the fetch below does not replace, and its copy of the run is not resumed any more. Restoring such a clone is not built yet.
+
+A run also does not start when its record here is older than its last save, for example after `git stash -u` or `git checkout -- .`. The save holds the whole record. Until a command restores it, get the two files back by hand, in the plan's folder (`.fractary/faber/runs/{plan_id}`). `{run_suffix}` is the part of the run's ID after `-run-`:
+
+```bash
+mkdir -p {run_suffix}
+git show refs/faber/runs/{run_id}:state-{run_suffix}.json > state-{run_suffix}.json
+git show refs/faber/runs/{run_id}:{run_suffix}/events.jsonl > {run_suffix}/events.jsonl
+```
+
+Other line breaks in the log, or a missing one at its end, do not keep a run from starting.
 
 An ordinary fetch does not bring these refs. This one does:
 

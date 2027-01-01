@@ -200,9 +200,9 @@ A step can remove the worktree that the run works in, for example after a merge.
 | `push` | Pushes the ref after each save, to the remote `origin`. When that fails the run goes on, and the next save point pushes everything |
 | `required` | The same, and starts no step, no retry and no `on_failure` handler until the last save is on the code host. It tries a push once more, unless the code host did not answer in time, and then stops the run: `status` is `failed` and `error_code` is `save_required`. A retry that did not start is not counted and has no `step_retry`. In a resume the run goes on |
 
-The config is that of the plan's own root, or of the main checkout when a linked worktree has none. When it is there and cannot be read, the run goes on as with `local`, and the log has a `warning` with the code `save_setting_not_read`.
+The config is that of the plan's own root. When a linked worktree has none, it is that of the same project in the main checkout: for a project in a subfolder, the one in that subfolder there, and not that of the repository's root. When it is there and cannot be read, the run goes on as with `local`, and the log has a `warning` with the code `save_setting_not_read`.
 
-**How long it takes.** One push may take 120 seconds, and that includes the question to the remote after a push that failed. With a code host that never answers, each save point takes that long. So a run can take up to 4 minutes to stop after its last step: 2 for the step's save and 2 for the stop's. With `required` it can be 6 minutes when the pushes fail slowly and do not time out, because one is tried again. The question to the remote when a run starts may take 30 seconds. Each other call to git may take 10 seconds. The archive of detail has its own limit.
+**How long it takes.** One push may take 120 seconds, and that includes the question to the remote after a push that failed. With a code host that never answers, each save point takes that long. So a run can take up to 4 minutes to stop after its last step: 2 for the step's save and 2 for the stop's. With `required` it can be 6 minutes when the pushes fail slowly and do not time out, because one is tried again. The question to the remote when a run starts may take 30 seconds. Each other call to git may take 10 seconds. A call that is over its limit is asked to end, so that it removes its locks, and is killed 2 seconds later. The archive of detail has its own limit.
 
 **When a save is missing.** The log has a `warning` with the code `save_not_written`, or `save_not_pushed` when the ref is only on this machine. There is one for as long as the same thing is wrong, and another one when it is wrong again after a save that succeeded. So a log that ends without one more does not say that the code host has the last save.
 
@@ -211,24 +211,38 @@ The config is that of the plan's own root, or of the main checkout when a linked
 | `no_repository` | `save_not_written` | The steps work in no git repository, or git cannot be run there |
 | `run_id_form` | `save_not_written` | The plan's ID is not in FABER's form, in a run from before it was checked |
 | `summary_not_readable` | `save_not_written` | The plan, the state or the log is not a plain file, is larger than 16 MiB, or cannot be read or written |
-| `ref_not_usable` | `save_not_written` | The run's ref stands for another ref, such as a branch, or names no commit |
+| `ref_not_usable` | `save_not_written` | The run's ref stands for another ref, such as a branch, or names no commit. Or it holds a save that this record does not go on from, and that could not be read when the run started |
 | `git_failed` | `save_not_written` | Git did not write an object or the ref |
 | `no_remote` | `save_not_pushed` | The repository has no remote `origin` |
 | `push_refused` | `save_not_pushed` | The code host answers, and does not have the save: it did not take it, for example by a rule, or a `pre-push` hook of the project stopped the push |
 | `push_failed` | `save_not_pushed` | The code host did not say what it has: no connection, or no sign-in. The runner does not ask for a password on the terminal. Git uses an SSH key, a credential helper or an askpass program when one is set |
 | `push_timeout` | `save_not_pushed` | The code host did not answer in time, or nobody answered the prompt of an askpass program |
 
-**One runner at a time.** Before a run starts or is resumed, and before its record is changed, the runner checks that no other has it. When one has, the command exits with code 1 and one sentence, no step runs, and the state file and the log stay as they were:
+**One runner at a time.** Before a run starts or is resumed, and before its record is changed, the runner checks that no other has it, and that the record here is not older than its last save. If one of these is not so, the command exits with code 1 and one sentence, no step runs, and the state file and the log stay as they were:
 
-| The start is refused when | What to do |
-|---|---|
-| The run's liveness file names a process that is alive on this machine | Wait for that runner. When the process is another program that got the same ID, delete the file |
-| The state file changed while the command started | Look at the run, and resume it if it is not complete |
-| The state file has the `error_code` `other_runner` | Resume the run where it ran last. This copy stays refused |
-| The run's ref is here, and the event log in its newest save is not, byte for byte, the beginning of the log on disk | The same: this copy is older than the save, or another one |
-| With `push` or `required`: the remote has a save that is not among those of the ref here. It is asked each time | The same, or fetch the run's ref as above. Then the check before this one says whether the copy is one to go on from |
+| Reason | The start is refused when | What to do |
+|---|---|---|
+| `runner_alive` | The run's liveness file names a process that is alive on this machine | Wait for that runner. When the process is another program that got the same ID, delete the file |
+| `record_changed` | The state file changed while the command started | Look at the run, and resume it if it is not complete |
+| `copy_refused` | The state file has the `error_code` `other_runner` | Resume the run where it ran last. This copy stays refused |
+| `copy_behind` | The record here is older than the newest save on the run's ref here: the log is gone or is only the beginning of the saved one, or the state file has an earlier `updated_at` | Get the record back from the save, as below |
+| `copy_differs` | The log here and the one in that save went on in different ways | Resume the run where it ran last |
+| `remote_ahead` | With `push` or `required`: the remote has a save that is not among those of the ref here. It is asked each time | Resume the run where it ran last, or fetch the run's ref as above. When the ref here is broken, delete it first. Then the two checks before this one say whether the record here is one to go on from |
 
-With `push`, a remote that cannot be asked is a warning, `save_not_pushed`, and the run starts. With `required` the run stops with `save_required`.
+The reason is in the `RunNotStartedError` of the SDK. The command prints its sentence. Line breaks do not count when the logs are compared, nor does a missing one at the end, because a checkout or an editor can change them. The next save holds the log as it is on disk. A state file that was only written again in another form is accepted.
+
+**Get a record back from its save.** A `git stash -u` or a `git checkout` can take a record back to an older one, or remove it. No command restores it yet. By hand, in the plan's folder:
+
+```bash
+ref=refs/faber/runs/{run_id}
+mkdir -p {run_suffix}
+git show "$ref:state-{run_suffix}.json" > state-{run_suffix}.json
+git show "$ref:{run_suffix}/events.jsonl" > {run_suffix}/events.jsonl
+```
+
+This replaces the two files. What they held that no save has is lost, so copy them first when in doubt.
+
+With `push`, a remote that cannot be asked is a warning, `save_not_pushed`, and the run starts. With `required` the run stops with `save_required`, and no push is tried when the question got no answer in time. The same holds when git here does not say how the two saves stand to each other. **A remote that takes pushes and does not list the ref,** for example with `uploadpack.hideRefs`, hides another runner: this one is not stopped, its pushes fail with a warning, and nothing of the other's is overwritten.
 
 Another runner can still continue the run in another clone after that. The ref moves only from the save that this runner knows, and a push is never forced. When the ref in the repository has moved, or the remote has a save that this one does not continue, this runner stops, in every setting, and writes no more saves. Its state file says `failed` with the `error_code` `other_runner`, also when the run had just completed or waits for an approval. **Such a log can hold `workflow_complete` and then `workflow_error`, each with a `checkpoint` after it: the last end line counts.** The saves of the other runner stay as they are, and they are the record to trust.
 
@@ -242,7 +256,8 @@ A clone whose runner was stopped like this has saves of its own on the run's ref
 ```
 
 - `host` is the machine's host name, `pid` the runner's process ID there, and `updated_at` the time of the last write, in UTC. The runner makes the file when it starts, and replaces it as a whole at every save point and every 30 seconds.
-- It also keeps a second runner on this machine from starting the run, in every worktree of the repository. The file of a process that is gone, of another host, or one that cannot be read is taken over.
+- It also keeps a second runner on this machine from starting the run, in every worktree of the repository. The file of a process that is gone, of another host, or one that cannot be read is taken over. Starts take turns at the file, with a folder `{run_id}.alive.lock` beside it, so only one of several gets the run. A start that was killed in its turn leaves that folder, and the next start waits about 5 seconds and removes it.
+- A runner that was killed counts as alive until its parent process has collected it. Two calls of `execute` for one run in one process both start, because the file names their process. The ref then stops the second of them that saves.
 - It is removed when the runner stops. A file that stays is of a runner that was killed: a run whose state says `in_progress` is interrupted when there is no file, or when the process it names, on this host, is gone.
 - It can be missing although the runner works: when it could not be written, outside a repository, or when the run is not saved. A process ID can be used again by another program, so look at `updated_at` too.
 
