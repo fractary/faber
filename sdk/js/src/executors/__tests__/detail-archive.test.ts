@@ -10,6 +10,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
+import { jest } from '@jest/globals';
 import { WorkflowExecutor } from '../workflow-executor.js';
 import type { WorkflowExecuteOptions, WorkflowExecuteResult } from '../workflow-executor.js';
 import { ExecutorRegistry } from '../registry.js';
@@ -148,7 +149,8 @@ describe('the archive of a run\'s detail', () => {
       { storage: 'run-detail', archived: true, files: 1, attempts: [attempt('code')] },
       // The transcript and the errors of the attempt
       { storage: 'run-detail', archived: true, files: 2, attempts: [attempt('test')] },
-      { storage: 'run-detail', archived: true, files: 1, attempts: [attempt('test', 2)] },
+      // The state names the latest attempt only, so the step's earlier ones are said again
+      { storage: 'run-detail', archived: true, files: 1, attempts: [attempt('test'), attempt('test', 2)] },
     ]);
     expect(events(runState).map((event) => event.event_id)).toEqual(events(runState).map((_event, i) => i + 1));
   });
@@ -372,6 +374,257 @@ describe('the archive of a run\'s detail', () => {
       expect((await run(runState, { onWarning: boom, onDetailArchive: boom })).run_status).toBe('completed');
       expect(events(runState).at(-1)?.type).toBe('checkpoint');
     });
+  });
+
+  /** Calls it once, when the step `code` has ended */
+  const afterCode = (change: () => void): Partial<WorkflowExecuteOptions> =>
+    ({ onStepComplete: (_phase, step) => { if (step.id === 'code') change(); } });
+  const sent = (runState: RunStateStore): string[] => [...storage.saved.keys()].map((id) => id.slice(key(runState, '').length)).sort();
+  const TRANSCRIPTS = ['steps/build.code.1/transcript.jsonl', 'steps/evaluate.test.1/transcript.jsonl'];
+
+  describe('of a folder that a step changed', () => {
+    it('lists only attempts that the state counts, and says that it left some out', async () => {
+      const freeText = `Ask jdoe about ${MARKER}`;
+      workflow.phases[freeText] = { enabled: true, steps: [{ id: 'x', name: 'X', prompt: 'X' }] };
+      const runState = newRun();
+      await run(runState, afterCode(() => {
+        for (const folder of [`${freeText}.x.1`, 'build.code.999999999', 'build.code.2', 'build.code.0']) {
+          fs.mkdirSync(path.join(detailDir(runState), 'steps', folder));
+          fs.writeFileSync(path.join(detailDir(runState), 'steps', folder, 'output.txt'), '');
+        }
+      }));
+      expect(stops(runState)).toEqual([{ storage: 'run-detail', archived: true, files: 6, attempts: [attempt('code'), attempt('test')] }]);
+      expect(events(runState).at(-2).metadata).toEqual({ code: 'fact_not_written', field: 'detail_archive.attempts' });
+      expect(fs.readFileSync(runState.eventsPath, 'utf-8')).not.toContain(MARKER);
+    });
+
+    it('names no other phase in the log, whoever calls the store', () => {
+      workflow.phases[MARKER] = { enabled: true, steps: [{ id: 'x', name: 'X', prompt: 'X' }] };
+      const runState = newRun();
+      runState.recordDetailArchive({ storage: null, archived: false, files: 0, attempts: [{ phase: MARKER, step: 'x', attempt: 1, archived: true }] }, () => undefined);
+      expect(fs.readFileSync(runState.eventsPath, 'utf-8')).not.toContain(MARKER);
+    });
+
+    it('does not wait for a named pipe in the place of the manifest', async () => {
+      const runState = newRun();
+      const result = await run(runState, afterCode(() => execFileSync('mkfifo', [path.join(detailDir(runState), '.archive.json')])));
+      expect(result.warnings).toEqual([expect.stringContaining('The list of what is archived')]);
+      expect(sent(runState)).toEqual(TRANSCRIPTS);
+      expect(stops(runState)[0]).toMatchObject({ archived: true });
+    });
+
+    it.each<[string, (dir: string) => void]>([
+      ['cannot be looked into', (dir): void => fs.mkdirSync(dir, { mode: 0 })],
+      ['holds more folders in one another than the archive looks into', (dir): void => {
+        fs.mkdirSync(path.join(dir, ...Array<string>(40).fill('d')), { recursive: true });
+      }],
+    ])('sends the rest when a folder %s', async (_label, make) => {
+      if (process.getuid?.() === 0) return;
+      const runState = newRun();
+      await run(runState, afterCode(() => make(path.join(detailDir(runState), 'steps', 'build.code.1', 'locked'))));
+      expect(refusals(runState)).toEqual(['read_failed']);
+      expect(sent(runState)).toEqual(TRANSCRIPTS);
+      expect(detailOf(runState)).toEqual({ code: NOT_THERE, test: IN_STORAGE });
+      expect(stops(runState)[0]).toMatchObject({ archived: false, files: 2 });
+    });
+
+    it('says so when the detail folder is a link, and writes nothing through it', async () => {
+      const elsewhere = path.join(root, 'ignored');
+      fs.mkdirSync(elsewhere);
+      fs.writeFileSync(path.join(root, '.gitignore'), 'ignored/\n');
+      const runState = newRun();
+      fs.mkdirSync(path.dirname(detailDir(runState)), { recursive: true });
+      fs.symlinkSync(elsewhere, detailDir(runState));
+      const result = await run(runState);
+      expect(result.run_status).toBe('completed');
+      expect(refusals(runState)).toEqual(['read_failed']);
+      expect(fs.readdirSync(elsewhere)).toEqual([]);
+      expect(stops(runState)[0]).toMatchObject({ archived: false, files: 0 });
+    });
+
+    it('does not send what a folder holds that took the place of another while it was sent', async () => {
+      const outside = path.join(root, 'outside');
+      fs.mkdirSync(outside);
+      fs.writeFileSync(path.join(outside, 'transcript.jsonl'), 'text from outside');
+      const runState = newRun();
+      storage.fail = (id) => {
+        if (!id.includes('build.code')) return undefined;
+        const folder = path.join(detailDir(runState), 'steps', 'evaluate.test.1');
+        fs.rmSync(folder, { recursive: true });
+        fs.symlinkSync(outside, folder);
+        return undefined;
+      };
+      await run(runState);
+      expect(refusals(runState)).toEqual(['read_failed']);
+      expect([...storage.saved.values()].join('')).not.toContain('text from outside');
+      expect(detailOf(runState)).toEqual({ code: IN_STORAGE, test: NOT_THERE });
+    });
+
+    it('puts its ignore rule back at a stop, with or without an archive', async () => {
+      for (const detailArchive of [archive, undefined]) {
+        const runState = newRun();
+        const result = await run(runState, {
+          detailArchive,
+          onPhaseComplete: (phase) => { if (phase === 'evaluate') fs.rmSync(path.join(detailDir(runState), '.gitignore')); },
+        });
+        expect(result.warnings).toEqual([expect.stringContaining('had lost its own ignore rule')]);
+        expect(events(runState).filter((event) => event.type === 'warning').map((event) => event.metadata)).toEqual([{ code: 'detail_not_ignored' }]);
+        expect(fs.readFileSync(path.join(detailDir(runState), '.gitignore'), 'utf-8')).toBe('*\n');
+        expect(events(runState).at(-1).metadata.detail_archive).toBeDefined();
+      }
+    });
+  });
+
+  it('looks at no file after the time is over', async () => {
+    const runState = newRun();
+    const read = jest.spyOn(Date, 'now');
+    try {
+      let late = false;
+      const now = Date.now();
+      read.mockImplementation(() => now + (late ? 10_000 : 0));
+      storage.fail = () => { late = true; return undefined; };
+      await run(runState, { detailArchiveTimeoutMs: 1000 });
+    } finally {
+      read.mockRestore();
+    }
+    expect(refusals(runState)).toEqual(['timeout']);
+    expect(sent(runState)).toEqual(TRANSCRIPTS.slice(0, 1));
+    expect(detailOf(runState)).toEqual({ code: IN_STORAGE, test: NOT_THERE });
+
+    // Nor does it compare one that is in storage already: what it did not look at is not known to be there
+    storage.fail = undefined;
+    statuses = ['success', 'failure'];
+    const again = newRun();
+    await run(again);
+    await run(resumed(again), { detailArchiveTimeoutMs: 0 });
+    expect(stops(again).map(({ files, archived }) => ({ files, archived }))).toEqual([{ files: 3, archived: true }, { files: 0, archived: false }]);
+    expect(stops(again)[1].attempts).toEqual([attempt('code', 1, false), attempt('test', 1, false), attempt('test', 2, false)]);
+  });
+
+  it.each([Infinity, 2 ** 40, NaN])('has time for a limit that no timer takes: %s', async (detailArchiveTimeoutMs) => {
+    storage.fail = () => new Promise((resolve) => setTimeout(resolve, 20));
+    const runState = newRun();
+    await run(runState, { detailArchiveTimeoutMs });
+    expect(refusals(runState)).toEqual([]);
+    expect(stops(runState)[0]).toMatchObject({ archived: true, files: 2 });
+  });
+
+  it.each<[string, unknown]>([
+    ['no prototype', Object.create(null)],
+    ['a message that throws', Object.defineProperty(new Error(), 'message', { get: () => { throw new Error(MARKER); } })],
+    ['nothing', undefined],
+  ])('has its line when storage rejects with %s', async (_label, thrown) => {
+    // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+    storage.fail = () => Promise.reject(thrown);
+    const runState = newRun();
+    await run(runState);
+    expect(refusals(runState)).toEqual(['write_failed']);
+    expect(stops(runState)).toHaveLength(1);
+    expect(detailOf(runState)).toEqual({ code: NOT_THERE, test: NOT_THERE });
+  });
+
+  it('has its line when the storage is an object that throws', async () => {
+    const runState = newRun();
+    await run(runState, { detailArchive: { name: 'run-detail', get storage(): never { throw new Error(MARKER); } } });
+    expect(refusals(runState)).toEqual(['write_failed']);
+    expect(stops(runState)).toHaveLength(1);
+  });
+
+  it('does not end the process when an async callback rejects', async () => {
+    const unhandled = jest.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-misused-promises
+      await run(newRun(), { onDetailArchive: () => Promise.reject(new Error('callback')) });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+
+  describe('in a folder outside the work tree', () => {
+    let store: string;
+    beforeEach(() => {
+      store = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'faber-detail-store-')));
+      fs.mkdirSync(path.join(root, 'src'));
+    });
+    afterEach(() => {
+      fs.rmSync(store, { recursive: true, force: true });
+    });
+
+    it.each<[string, (folder: string) => void]>([
+      ['a folder that is a link into it', (folder): void => fs.symlinkSync(path.join(root, 'src'), folder)],
+      ['a file that is a link into it', (folder): void => {
+        fs.mkdirSync(path.join(folder, 'build.code.1'), { recursive: true });
+        fs.symlinkSync(path.join(root, 'src', 'a'), path.join(folder, 'build.code.1', 'transcript.jsonl'));
+      }],
+      ['another name of a file in it', (folder): void => {
+        fs.mkdirSync(path.join(folder, 'build.code.1'), { recursive: true });
+        fs.writeFileSync(path.join(root, 'src', 'a'), '');
+        fs.linkSync(path.join(root, 'src', 'a'), path.join(folder, 'build.code.1', 'transcript.jsonl'));
+      }],
+      ['a named pipe', (folder): void => {
+        fs.mkdirSync(path.join(folder, 'build.code.1'), { recursive: true });
+        execFileSync('mkfifo', [path.join(folder, 'build.code.1', 'transcript.jsonl')]);
+      }],
+      ['a repository below it', (folder): void => {
+        fs.mkdirSync(folder);
+        execFileSync('git', ['init', '-q'], { cwd: folder });
+      }],
+    ])('is refused when that holds %s', async (_label, plant) => {
+      const runState = newRun();
+      const parent = path.join(store, path.dirname(key(runState, 'steps')));
+      fs.mkdirSync(parent, { recursive: true });
+      plant(path.join(parent, 'steps'));
+      await run(runState, { detailArchive: { ...archive, localDir: store } });
+      expect(refusals(runState)).toEqual(['local_source_not_ignored']);
+      expect(storage.writes).toEqual([]);
+    });
+
+    it('is refused when a link comes there while files are sent', async () => {
+      const runState = newRun();
+      storage.fail = () => {
+        const parent = path.join(store, path.dirname(key(runState, 'steps')));
+        fs.mkdirSync(parent, { recursive: true });
+        fs.symlinkSync(path.join(root, 'src'), path.join(parent, 'steps'));
+        return undefined;
+      };
+      await run(runState, { detailArchive: { ...archive, localDir: store } });
+      expect(refusals(runState)).toEqual(['local_source_not_ignored']);
+      expect(storage.writes).toHaveLength(1);
+    });
+  });
+
+  it('lists what an archive that was cut off had sent', async () => {
+    statuses = ['success', 'failure'];
+    const runState = newRun();
+    await run(runState);
+    // As if the runner was killed before it wrote the last line of the stop, and the state with it
+    const lines = fs.readFileSync(runState.eventsPath, 'utf-8').trimEnd().split('\n').slice(0, -1);
+    fs.writeFileSync(runState.eventsPath, `${lines.join('\n')}\n`);
+    const state = saved(runState);
+    delete state.phases.build.steps.code.detail;
+    delete state.phases.evaluate.steps.test.detail;
+    fs.writeFileSync(runState.statePath, JSON.stringify(state));
+
+    await run(resumed(runState));
+    expect(stops(runState)).toEqual([
+      { storage: 'run-detail', archived: true, files: 1, attempts: [attempt('code'), attempt('test'), attempt('test', 2)] },
+    ]);
+  });
+
+  it('is not whole while a step\'s state says that its detail is not archived', async () => {
+    statuses = ['success', 'failure'];
+    storage.fail = () => Promise.reject(new Error('no'));
+    const runState = newRun();
+    await run(runState);
+    fs.rmSync(detailDir(runState), { recursive: true });
+    storage.fail = undefined;
+    await run(resumed(runState));
+    expect(detailOf(runState)).toEqual({ code: NOT_THERE, test: IN_STORAGE });
+    expect(stops(runState)[1]).toEqual({ storage: 'run-detail', archived: false, files: 1, attempts: [attempt('test', 2)] });
+    expect(outcomes.at(-1)).toEqual({ storage: 'run-detail', archived: false, files: 1 });
   });
 
   it('is not taken for archived because of a manifest that cannot be read', async () => {

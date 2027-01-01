@@ -108,6 +108,11 @@ describe('readDetailArchive', () => {
     ['a bucket of the wrong type', { type: 's3', bucket: [MARKER] }],
     ['a variable that is not set', { type: 'local', local: { base_path: '${FABER_TEST_ARCHIVE}/x' } }],
     ['r2 without its keys', { type: 'r2', bucket: 'b', account_id: 'a' }],
+    // Core would write to another place than the entry says
+    ['another server', { type: 's3', bucket: 'b', endpoint: 'https://minio.example.invalid' }],
+    ['another server, under auth', { type: 's3', bucket: 'b', auth: { endpoint_url: 'https://minio.example.invalid' } }],
+    ['a jurisdiction', { type: 'r2', bucket: 'b', jurisdiction: 'eu', account_id: 'a', auth: { access_key_id: 'i', secret_access_key: 's' } }],
+    ['a local source with a prefix', { type: 'local', prefix: 'x/', local: { base_path: '../store' } }],
     // Core's Google Drive storage keeps a file's name only: each transcript would replace the one before
     ['gdrive', { type: 'gdrive', folder_id: 'f' }],
   ])('says that the source cannot be used: %s', (_label, source) => {
@@ -120,6 +125,17 @@ describe('readDetailArchive', () => {
   it.each([['[a]'], ['7'], ['{a: 1}'], ['"<b>x</b>"']])('hands on a name that is not in form, for the run to refuse: %s', (name) => {
     configure(`faber:\n  runs:\n    detail_archive: ${name}\n`);
     expect(readDetailArchive(root)).toMatchObject({ problem: 'source_not_found' });
+  });
+
+  it('takes a setting that is null as not set', () => {
+    configureSource({ type: 's3', bucket: 'b', endpoint: null });
+    expect(readDetailArchive(root)?.problem).toBeUndefined();
+  });
+
+  it('is undefined, on every version of Node, when a file is in the place of the config\'s folder', () => {
+    fs.rmSync(path.join(root, '.fractary'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.fractary'), '');
+    expect(readDetailArchive(root)).toBeUndefined();
   });
 
   it('says that the config cannot be read, which may ask for an archive', () => {

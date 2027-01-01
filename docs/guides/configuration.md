@@ -152,7 +152,8 @@ file:
 
 - The name may hold lower-case letters, digits, hyphens and underscores, and is at most 64 characters long. It is committed in the run's record. The address behind it is not.
 - `type` can be `local`, `s3`, `r2` or `gcs`. A cloud storage needs the package that `@fractary/core` uses for it, which FABER does not install. `gdrive` cannot be used: it keeps only a file's name, so one step's transcript would replace another's.
-- A `local` folder inside a git work tree must be ignored by git. Otherwise a commit could carry the detail, and the command refuses to archive.
+- An S3-compatible server cannot be used: an entry with an `endpoint` is refused, because core's file module would send the files to AWS. So are `endpoint_url`, `api_endpoint`, `host`, `hostname`, `url`, `base_url` and the `jurisdiction` of an R2 bucket, and a `prefix` of a `local` entry: put it in `base_path`.
+- A `local` folder inside a git work tree must be ignored by git. Otherwise a commit could carry the detail, and the command refuses to archive. It also refuses a folder, wherever it is, in which a link is in the way of a file.
 - Transcripts can hold secrets, and FABER does not look for them before it sends a file. Choose a storage that only the right people can read.
 - FABER deletes nothing there. Set how long files are kept in the storage itself.
 - The command reads the setting in the root that the plan belongs to. Eval trials never archive.

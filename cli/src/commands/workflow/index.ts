@@ -1046,7 +1046,8 @@ function archiveText({ storage, archived, files, reason, error }: RunDetailArchi
   const sent = `${files} ${files === 1 ? 'file' : 'files'} sent`;
   if (archived) return `archived to ${storage} (${sent})`;
   if (reason) return `not archived${storage ? ` to ${storage}` : ''}: ${reason} (${sent})${error ? `: ${error}` : ''}`;
-  return storage ? `none to archive to ${storage}` : 'not archived, only on this machine (faber.runs.detail_archive is not set)';
+  // Some or all of it was never written, or is gone
+  return storage ? `not all archived to ${storage}: none or not all of it is on this machine (${sent})` : 'not archived, only on this machine (faber.runs.detail_archive is not set)';
 }
 
 /** What a step or handler result says about its failure */

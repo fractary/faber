@@ -107,7 +107,7 @@ A list holds at most 100 `plugins`, 500 `skills`, 50 entries of `inheritance_cha
 
 ### Detail
 
-What a run's steps printed and said is not in the record. It can hold anything, a secret too, so it is in the run's local detail, `{run_suffix}/detail/`, which git never carries. The folder holds a `.gitignore` with `*`, and every file is written only after git confirmed that it ignores it. The record says whether the detail can be read elsewhere. The writers are `run-detail.ts` and `run-detail-archive.ts` in `sdk/js/src/state/`.
+What a run's steps printed and said is not in the record. It can hold anything, a secret too, so it is in the run's local detail, `{run_suffix}/detail/`, which git never carries. The folder holds a `.gitignore` with `*`, and every file is made only after git confirmed that it ignores it. The steps of a run can change the folder, so the runner looks at the `.gitignore` before each write and at every stop: when the rule is gone it is put back, with a `detail_not_ignored` warning. The runner follows no link in the folder, and does not write to what is not a plain file. It cannot prevent that a session stages a file by force, or while the rule is gone. The record says whether the detail can be read elsewhere. The writers are `run-detail.ts` and `run-detail-archive.ts` in `sdk/js/src/state/`.
 
 | File in `detail/` | Holds |
 |---|---|
@@ -127,7 +127,7 @@ In a folder's name, each character of the step's ID that is not a letter, a digi
 - An executor that hands over no message, such as one that calls a model's API: two lines, `{"type":"request","provider":…,"model":…,"prompt":…}` and `{"type":"response","status":…,"output":…}`. The prompt is the step's own, before the executor changes it. An executor that threw has the status `failure` and an empty `output`, and its message is in `error.txt`.
 - `{"type":"not_written","reason":"not_json"}` stands for a message that JSON has no form for.
 
-When a line cannot be added midway, no line comes after it, and the log has a `warning` with the code `transcript_not_written`, once while the command runs.
+When a line cannot be added midway, because the file is gone or is no longer a plain one, no line comes after it, and the log has a `warning` with the code `transcript_not_written`, once while the command runs.
 
 **The archive.** A project can name a storage for detail: `faber.runs.detail_archive` in `.fractary/config.yaml` is the name of an entry under `file.handlers`. At every stop (the run completes, fails, pauses, waits for an approval, or ends early) the runner sends each file that is new or has changed, once the state of the stop is saved. Nothing is deleted, here or in storage. The key of a file, under the storage's own prefix or folder, is:
 
@@ -141,10 +141,10 @@ runs/{plan_id}/{run_suffix}/detail/{path in detail/, with forward slashes}
 | `detail_archive` | `metadata` of the `checkpoint` that ends a stop | `{storage, archived, files, attempts}` |
 
 - **`storage`** is the name in the project's config, never an address. It is `null` when the project names none, and when the name is not in its form.
-- **`archived`** is true only when there is at least one file, of the attempt or of the whole run, and all of them are in storage.
+- **`archived`** is true only when there is at least one file, of the attempt or of the whole run, and all of them are in storage. For the whole run it is also false when the state file says of any step that its detail is not archived, such as one whose detail was lost with another machine.
 - **`files`** is the number of files that this stop sent.
-- **`attempts`** lists the attempts that ran since the last stop, and earlier ones that still had files to send, each as `{phase, step, attempt, archived}`. It is absent when no storage is configured. An attempt that a log does not list is not known to be archived. A step whose ID is not in FABER's form is left out, and a list that is too long is cut, both with a `fact_not_written` warning for `detail_archive.attempts`.
-- **The line is the last one of its stop.** It comes after `workflow_complete`, `workflow_error`, `approval_request` or the `checkpoint` of a paused run, and after the warnings about the archive. Tell it from the other `checkpoint` by `detail_archive`, which no other line has. A run that was killed, or whose log could not be written, can lack it.
+- **`attempts`** lists the attempts that ran since the last stop, earlier ones that still had files to send, and earlier ones of a step whose state did not say yet that its detail is archived, such as after an archive that was cut off, each as `{phase, step, attempt, archived}`. An attempt can be in the lists of several stops: the last one counts. It is absent when no storage is configured. An attempt that a log does not list is not known to be archived. Only attempts that the state file counts are listed, of FABER's five phases. What is left out (a step whose ID is not in FABER's form, files in a folder of no such attempt, and what is over the limit of the list) comes with a `fact_not_written` warning for `detail_archive.attempts`.
+- **The line is the last one of its stop, so a reader that takes a log's last line for the run's outcome must skip it.** It comes after `workflow_complete`, `workflow_error`, `approval_request` or the `checkpoint` of a paused run, and after the warnings about the archive. Tell it from the other `checkpoint` by `detail_archive`, which no other line has. A run that was killed, or whose log could not be written, can lack it.
 
 When detail is not all in storage although one is configured, the run goes on as if it was, and a `warning` with the code `detail_not_archived` names the first `reason`, or `timeout` when the time was over:
 
@@ -153,12 +153,18 @@ When detail is not all in storage although one is configured, the run goes on as
 | `config_not_readable` | The project's config cannot be read, so it may name a storage. `storage` is `null` |
 | `source_name_form` | The name is not in its form. `storage` is `null` |
 | `source_not_found` | The config has no entry with the name |
-| `source_not_usable` | The entry's settings are not complete, name a variable that is not set, or have a type that cannot hold detail |
-| `local_source_not_ignored` | The storage is a folder in a git work tree, and git did not confirm that it ignores the files there |
+| `source_not_usable` | The entry's settings are not complete, name a variable that is not set, ask for a place that FABER cannot reach (such as an `endpoint`), or have a type that cannot hold detail |
+| `local_source_not_ignored` | The storage is a folder in a git work tree, and git did not confirm that it ignores the files there. Or, in any folder, something in the way of a file is a link, a file with a second name, or not a plain file |
 | `local_source_in_detail` | The storage is a folder in the detail it would hold, or that folder itself |
-| `read_failed` | A file could not be read |
+| `read_failed` | A file or a folder could not be read, `detail/` is a link, a folder was swapped while it was read, or folders are more than 32 deep. The other files are still sent |
 | `write_failed` | The storage did not take a file. The package for a cloud storage may be missing. The other files are still sent |
-| `timeout` | The stop's archive took longer than it may, 120 seconds. The next stop sends the rest |
+| `timeout` | The stop's archive took longer than it may, 120 seconds. What was not looked at counts as not archived. If the run is resumed, its next stop sends the rest |
+
+The time limit counts from the start of a stop's archive, with the listing of files, and is checked before each file is read and before it is sent. A write that storage does not answer ends at the limit. What the runner does itself is not interrupted: the read of one file, a question to git (10 seconds at most), and a write to a local folder.
+
+**A completed run has no later stop.** It cannot be resumed, and no command sends its detail afterwards: what its last stop did not archive is only on the machine.
+
+**What the record cannot know.** The runner trusts its list in `detail/.archive.json` and reads nothing back from storage. When a step forged the list, or someone removed files from storage between two stops, the record says `archived: true` of detail that is not there.
 
 ### What the schemas do not check
 

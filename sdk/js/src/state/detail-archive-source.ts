@@ -14,6 +14,7 @@ import { createStorage, sourceConfigToStorageConfig } from '@fractary/core/file'
 import type { SourceConfig } from '@fractary/core/file';
 import * as yaml from 'js-yaml';
 import type { RunDetailArchive } from './run-detail-archive.js';
+import { statusOf } from './run-detail.js';
 
 type Fields = Record<string, unknown>;
 
@@ -47,12 +48,27 @@ function needed(what: string, value: string | undefined): string {
   return value;
 }
 
+/** Settings that say where files go, and that core's file module takes from no entry, without `_` and in lower case */
+const PLACE_SETTINGS = new Set(['endpoint', 'endpointurl', 'apiendpoint', 'host', 'hostname', 'url', 'baseurl', 'jurisdiction']);
+
+/** @throws Error if an entry asks for a place that its storage would not be at */
+function refuseOtherPlace(source: Fields): void {
+  const names = [...Object.entries(source), ...Object.entries(fields(source.auth)), ...Object.entries(fields(source.local))]
+    .filter(([, value]) => value !== undefined && value !== null)
+    .map(([name]) => name);
+  const refused = names.find((name) => PLACE_SETTINGS.has(name.replace(/[_-]/g, '').toLowerCase()))
+    // A local storage has no prefix: the files would be in base_path itself
+    ?? (source.type === 'local' ? names.find((name) => name === 'prefix') : undefined);
+  if (refused) throw new Error(`The setting ${refused} is not supported`);
+}
+
 /**
  * An entry of `file.handlers` as core's file module expects it. Core's config writes
  * the fields in snake_case, and the module has them in camelCase: both are read.
  */
 function toSourceConfig(entry: unknown, root: string): SourceConfig {
   const source = fields(entry);
+  refuseOtherPlace(source);
   const auth = fields(source.auth);
   const bucket = (): string => needed('bucket', text(source.bucket));
   switch (source.type) {
@@ -130,7 +146,7 @@ export function readDetailArchive(projectRoot: string): RunDetailArchive | undef
   let config: unknown;
   let name: unknown;
   try {
-    if (!fs.lstatSync(file, { throwIfNoEntry: false })) return undefined;
+    if (!statusOf(file)) return undefined;
     config = yaml.load(substituteEnvVars(fs.readFileSync(file, 'utf-8'), false));
     name = fields(fields(fields(config).faber).runs).detail_archive;
   } catch (error) {

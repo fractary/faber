@@ -941,23 +941,29 @@ export class RunStateStore {
    * step, and in the log, on the last line of the stop. A warning with `reason` comes before it.
    * @param isArchived - Whether all detail of an attempt is in storage. Undefined when it has
    *   none on this machine, or nobody looked: what an earlier stop archived then stays so
+   * @param unnamed - Whether detail was sent that belongs to no attempt of the run
+   * @returns What the log's line says. The run is not archived while a step is not
    */
   recordDetailArchive(
     stop: RunDetailArchiveStop,
     isArchived: (phase: string, stepId: string, attempt: number) => boolean | undefined,
-    reason?: RunArchiveReason
-  ): void {
+    reason?: RunArchiveReason,
+    unnamed = false
+  ): RunDetailArchiveStop {
+    let archived = stop.archived;
     for (const [phase, { steps }] of Object.entries(this.data.phases)) {
       for (const [id, step] of Object.entries(steps ?? {})) {
         if (!step.attempts) continue;
-        const archived = isArchived(phase, id, step.attempts);
+        const now = isArchived(phase, id, step.attempts);
         const before = step.detail;
-        const stays = before?.archived === true && !archived && (archived === undefined || before.storage !== stop.storage);
-        if (!stays) step.detail = { archived: archived === true, storage: stop.storage };
+        const stays = before?.archived === true && !now && (now === undefined || before.storage !== stop.storage);
+        if (!stays) step.detail = { archived: now === true, storage: stop.storage };
+        if (!step.detail?.archived) archived = false;
       }
     }
     const leftOut = leftOutFields();
-    const written = writableArchiveStop(stop, leftOut.add);
+    const written = writableArchiveStop({ ...stop, archived }, leftOut.add);
+    if (unnamed) leftOut.add('detail_archive.attempts');
     try {
       this.save();
     } finally {
@@ -965,6 +971,7 @@ export class RunStateStore {
       this.warnLeftOut(leftOut.fields);
       this.emit({ type: 'checkpoint', metadata: { detail_archive: written } });
     }
+    return written;
   }
 
   /** Warn about the fields whose value was left out, each once. The warning names the first step it happened on */

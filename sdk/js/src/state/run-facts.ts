@@ -14,7 +14,7 @@
 
 import type { HarnessType } from '../executors/types.js';
 import { isStepId } from '../paths.js';
-import { workflowIdForEvent } from './run-events.js';
+import { isEventPhase, workflowIdForEvent } from './run-events.js';
 import type {
   RunContextFile,
   RunDetailArchiveStop,
@@ -248,11 +248,11 @@ export function writableStorageName(name: unknown): string | null {
   return typeof name === 'string' && FACT_FORMS.storage.test(name) ? name : null;
 }
 
-/** What a stop archived, without the attempts of steps whose ID is from before IDs were checked, and cut to the limit */
+/** What a stop archived, without the attempts of steps that the log cannot name: another phase, or an ID from before IDs were checked. Cut to the limit */
 export function writableArchiveStop(stop: RunDetailArchiveStop, leaveOut: LeaveOut): RunDetailArchiveStop {
   const { storage, archived, files, attempts } = stop;
   if (!attempts) return { storage, archived, files };
-  const named = attempts.filter(({ step }) => isStepId(step));
+  const named = attempts.filter(({ phase, step }) => isEventPhase(phase) && isStepId(step));
   if (named.length < attempts.length || named.length > FACT_LIMITS.attempts) leaveOut('detail_archive.attempts');
   return { storage, archived, files, attempts: named.slice(0, FACT_LIMITS.attempts) };
 }

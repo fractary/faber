@@ -10,6 +10,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
+import { jest } from '@jest/globals';
 import { WorkflowExecutor } from '../workflow-executor.js';
 import type { WorkflowExecuteOptions, WorkflowExecuteResult } from '../workflow-executor.js';
 import { ExecutorRegistry } from '../registry.js';
@@ -276,6 +277,128 @@ describe('the transcript of an agent step', () => {
       expect(warningCodes(runState)).toEqual(['transcript_not_written']);
       // The rest of it is not written as if it was the whole
       expect(fs.existsSync(path.join(attemptDir(runState), 'transcript.jsonl'))).toBe(false);
+    });
+
+    describe('and the run goes on, when a step put something in its way', () => {
+      const pipe = (file: string): void => {
+        fs.rmSync(file, { force: true });
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        execFileSync('mkfifo', [file]);
+      };
+      const nextDir = (runState: RunStateStore): string => path.join(path.dirname(attemptDir(runState)), 'build.again.1');
+      /** Runs two agent steps, and calls it during the first */
+      const runTwo = async (runState: RunStateStore, change: () => void, options: Partial<WorkflowExecuteOptions> = {}): Promise<WorkflowExecuteResult> => {
+        workflow.phases.build.steps.push({ id: 'again', name: 'Again', prompt: 'Again' });
+        session = function* (_prompt, n): Generator<unknown> {
+          if (n === 1) change();
+          yield { type: 'assistant', text: MARKER };
+          yield success;
+        };
+        const result = await run(runState, options);
+        expect(result.run_status).toBe('completed');
+        return result;
+      };
+      const staged = (): string[] => {
+        execFileSync('git', ['add', '-A'], { cwd: root });
+        return execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: root, encoding: 'utf-8' }).split('\n');
+      };
+      const expectNothingStaged = (): void => expect(staged().filter((file) => file.includes('/detail/'))).toEqual([]);
+
+      it('a named pipe for its own transcript', async () => {
+        const runState = newRun();
+        await runTwo(runState, () => pipe(path.join(attemptDir(runState), 'transcript.jsonl')));
+        expect(warningCodes(runState)).toEqual(['transcript_not_written']);
+      });
+
+      it('a named pipe for the next transcript', async () => {
+        const runState = newRun();
+        await runTwo(runState, () => pipe(path.join(nextDir(runState), 'transcript.jsonl')));
+        expect(warningCodes(runState)).toEqual(['detail_not_written']);
+      });
+
+      it('a named pipe for a shell step\'s output', async () => {
+        const runState = newRun();
+        workflow.phases.build.steps.push({ id: 'shell', name: 'Shell', prompt: '!echo hi' });
+        await runTwo(runState, () => pipe(path.join(path.dirname(nextDir(runState)), 'build.shell.1', 'output.txt')));
+        expect(warningCodes(runState)).toEqual(['detail_not_written']);
+      });
+
+      it.each<[string, (file: string) => void]>([
+        ['a named pipe', pipe],
+        ['nothing', (file): void => fs.rmSync(file)],
+        ['no rule', (file): void => fs.writeFileSync(file, '')],
+        ['the opposite rule', (file): void => fs.writeFileSync(file, '*\n!*\n')],
+        ['a folder', (file): void => { fs.rmSync(file); fs.mkdirSync(path.join(file, 'x'), { recursive: true }); }],
+        ['a file that nobody can read', (file): void => fs.chmodSync(file, 0)],
+        ['a link', (file): void => {
+          fs.rmSync(file);
+          fs.writeFileSync(path.join(root, 'rules'), '*\n');
+          fs.symlinkSync(path.join(root, 'rules'), file);
+        }],
+      ])('%s for the ignore rule, which is put back', async (label, change) => {
+        if (label.startsWith('a file') && process.getuid?.() === 0) return;
+        const runState = newRun();
+        const result = await runTwo(runState, () => change(path.join(attemptDir(runState), '..', '..', '.gitignore')));
+        expect(result.warnings).toEqual([expect.stringContaining('had lost its own ignore rule')]);
+        expect(warningCodes(runState)).toEqual(['detail_not_ignored']);
+        expect(transcript(runState)).toHaveLength(3);
+        expectNothingStaged();
+      });
+
+      it.each<[string, (file: string, leak: string) => void]>([
+        ['link', (file, leak): void => fs.symlinkSync(leak, file)],
+        ['second name', (file, leak): void => { fs.writeFileSync(leak, ''); fs.linkSync(leak, file); }],
+      ])('a %s from a transcript to a file that git can stage', async (_label, plant) => {
+        const runState = newRun();
+        const leak = path.join(root, 'leak.txt');
+        await runTwo(runState, () => {
+          fs.mkdirSync(nextDir(runState), { recursive: true });
+          plant(path.join(nextDir(runState), 'transcript.jsonl'), leak);
+        });
+        expect(fs.existsSync(leak) ? fs.readFileSync(leak, 'utf-8') : '').toBe('');
+        expect(warningCodes(runState)).toEqual(['detail_not_written']);
+      });
+
+      it('a link in the place of its own transcript, or of the folder it is in', async () => {
+        for (const whole of [false, true]) {
+          const runState = newRun();
+          const out = path.join(root, 'out');
+          fs.mkdirSync(out, { recursive: true });
+          fs.writeFileSync(path.join(out, 'transcript.jsonl'), '');
+          workflow.phases.build.steps.length = 1;
+          sessionIds.length = 0;
+          await runTwo(runState, () => {
+            const at = whole ? attemptDir(runState) : path.join(attemptDir(runState), 'transcript.jsonl');
+            fs.rmSync(at, { recursive: true });
+            fs.symlinkSync(whole ? out : path.join(out, 'transcript.jsonl'), at);
+          });
+          expect(fs.readFileSync(path.join(out, 'transcript.jsonl'), 'utf-8')).toBe('');
+          expect(warningCodes(runState)).toEqual(['transcript_not_written']);
+        }
+      });
+
+      it('and the caller\'s callback for the warning throws', async () => {
+        const runState = newRun();
+        await runTwo(runState, () => fs.rmSync(path.join(attemptDir(runState), 'transcript.jsonl')), { onWarning: () => { throw new Error('callback'); } });
+        // The record has the warning all the same
+        expect(warningCodes(runState)).toEqual(['transcript_not_written']);
+      });
+    });
+
+    it('but for a line that says so, when a message is as long as text can be', async () => {
+      const runState = newRun();
+      const long = { type: 'assistant', long: true };
+      session = function* (): Generator<unknown> { yield long; yield success; };
+      const stringify = JSON.stringify.bind(JSON);
+      const spy = jest.spyOn(JSON, 'stringify').mockImplementation((value: unknown, ...rest: any[]) =>
+        // No room for the line break
+        (value === long ? { [Symbol.toPrimitive]: () => { throw new RangeError('Invalid string length'); } } as never : stringify(value, ...rest)));
+      try {
+        expect((await run(runState)).run_status).toBe('completed');
+      } finally {
+        spy.mockRestore();
+      }
+      expect(transcript(runState).slice(1)).toEqual([{ type: 'not_written', reason: 'not_json' }, success]);
     });
 
     it('without run state', async () => {

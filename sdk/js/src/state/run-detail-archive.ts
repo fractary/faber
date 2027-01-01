@@ -20,7 +20,7 @@ import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { parseRunId } from '../paths.js';
-import { attemptFolder, gitEnvironment } from './run-detail.js';
+import { GIT_TIMEOUT_MS, attemptFolder, gitEnvironment, openPlain, statusOf } from './run-detail.js';
 import type { RunDetail } from './run-detail.js';
 import type { RunArchiveReason } from './run-events.js';
 import { writableStorageName } from './run-facts.js';
@@ -29,8 +29,10 @@ import type { RunStateStore } from './run-state.js';
 
 /** Longest that the archive of one stop may take */
 export const ARCHIVE_TIMEOUT_MS = 120_000;
-/** Longest that git may take to answer */
-const GIT_TIMEOUT_MS = 10_000;
+/** Longest that a timer can wait */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+/** Folders in folders that are looked into. The runner's own files are in the second */
+const MAX_DEPTH = 32;
 /** Most that git may print: a path for every file */
 const GIT_MAX_OUTPUT = 64 * 1024 * 1024;
 
@@ -79,6 +81,7 @@ export interface RunStepAttempt {
 export interface ArchiveOptions {
   /** The attempts that ran since the last stop */
   ran: RunStepAttempt[];
+  /** Longest that a stop's archive may take. At most what a timer can wait */
   timeoutMs: number;
   onWarning: (message: string) => void;
 }
@@ -89,9 +92,9 @@ const SENTENCES: Record<RunArchiveReason, string> = {
   source_name_form: 'the name in faber.runs.detail_archive may hold only lower-case letters, digits, hyphens and underscores, and at most 64 characters',
   source_not_found: 'file.handlers has no entry with the name in faber.runs.detail_archive',
   source_not_usable: 'the settings of the storage that faber.runs.detail_archive names cannot be used',
-  local_source_not_ignored: 'the storage is a folder in a git work tree, and git did not confirm that it is ignored',
+  local_source_not_ignored: 'the storage is a folder in a git work tree, and git did not confirm that it is ignored, or it holds a link or another file that is not a plain one',
   local_source_in_detail: 'the storage is a folder in the run\'s own detail',
-  read_failed: 'a file of it could not be read',
+  read_failed: 'a file or folder of it could not be read',
   write_failed: 'the storage did not take every file',
   timeout: 'the storage took too long',
 };
@@ -101,28 +104,38 @@ type Sent = Map<string, { size: number; sha256: string }>;
 
 const sha256 = (content: string | Buffer): string => createHash('sha256').update(content).digest('hex');
 
-const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+/** The text of anything that was thrown, also of what has none */
+function errorText(error: unknown): string {
+  try {
+    return String(error instanceof Error ? error.message : error);
+  } catch {
+    return 'an error without text';
+  }
+}
 
-/** Every regular file under a folder, relative to it, with forward slashes. No link is followed */
-function filesUnder(dir: string, prefix = ''): string[] {
-  return fs.readdirSync(path.join(dir, prefix), { withFileTypes: true }).flatMap((entry) => {
+/**
+ * Every regular file under a folder, relative to it, with forward slashes. No link is
+ * followed. A folder that cannot be looked into is in the list with a slash at its end.
+ */
+function filesUnder(dir: string, prefix = '', depth = 0): string[] {
+  let entries: fs.Dirent[];
+  try {
+    if (depth > MAX_DEPTH) return [prefix];
+    entries = fs.readdirSync(path.join(dir, prefix), { withFileTypes: true });
+  } catch {
+    return [prefix];
+  }
+  return entries.flatMap((entry) => {
     const name = `${prefix}${entry.name}`;
-    if (entry.isDirectory()) return filesUnder(dir, `${name}/`);
+    if (entry.isDirectory()) return filesUnder(dir, `${name}/`, depth + 1);
     return entry.isFile() && !KEPT_BACK.has(name) ? [name] : [];
   });
 }
 
-/** The files of the detail folder. None when it is not there, or is no folder */
-function detailFiles(dir: string): string[] {
-  return fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() ? filesUnder(dir).sort() : [];
-}
-
-/** The content of a regular file. It can have become a link or a pipe since it was listed */
+/** The content of a plain file. It can have become a link or a pipe since it was listed, or its folder a link */
 function readFile(file: string): Buffer {
-  const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = fs.constants as Partial<typeof fs.constants> & { O_RDONLY: number };
-  const fd = fs.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  const fd = openPlain(file, fs.constants.O_RDONLY);
   try {
-    if (!fs.fstatSync(fd).isFile()) throw new Error('It is no regular file');
     return fs.readFileSync(fd);
   } finally {
     fs.closeSync(fd);
@@ -145,12 +158,19 @@ function readManifest(file: string, storage: string, target: string | null): Sen
   return sent;
 }
 
+/** Whether a path is a folder, or a link to one */
+function isFolder(dir: string): boolean {
+  try {
+    return fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /** The real path of a folder that may not be there yet, and the nearest folder above it that is */
 function realFolder(dir: string): { real: string; existing: string } {
   let existing = path.resolve(dir);
-  while (!fs.statSync(existing, { throwIfNoEntry: false })?.isDirectory() && existing !== path.dirname(existing)) {
-    existing = path.dirname(existing);
-  }
+  while (!isFolder(existing) && existing !== path.dirname(existing)) existing = path.dirname(existing);
   const real = fs.realpathSync(existing);
   return { real: path.join(real, path.relative(existing, path.resolve(dir))), existing: real };
 }
@@ -172,16 +192,46 @@ function inWorkTree(dir: string): boolean {
 }
 
 /**
+ * Whether a file of a local storage would be written where its path says. A link on the
+ * way could lead into a work tree, and a pipe would hold the run.
+ * @param onFolder - Called with each folder on the way that is there
+ */
+function isPlainTarget(root: string, key: string, onFolder?: (dir: string) => void): boolean {
+  const parts = key.split('/');
+  let at = root;
+  for (const [i, part] of parts.entries()) {
+    at = path.join(at, part);
+    const status = statusOf(at);
+    if (!status) return true;
+    if (i === parts.length - 1) return status.isFile() && status.nlink === 1;
+    // A file in a folder's place is for the storage to report
+    if (status.isFile()) return true;
+    if (!status.isDirectory()) return false;
+    onFolder?.(at);
+  }
+  return true;
+}
+
+/**
  * Why files may not be written to a folder of this machine, if so: a commit step may
  * stage everything, so git must ignore each of them, as it must in the detail folder.
  */
-function localProblem(dir: string, files: string[], detailDir: string): RunArchiveReason | undefined {
+function localProblem(root: string, prefix: string, files: string[], detailDir: string): RunArchiveReason | undefined {
   try {
-    const { real, existing } = realFolder(dir);
-    const own = fs.realpathSync(detailDir);
-    if (real === own || real.startsWith(own + path.sep)) return 'local_source_in_detail';
-    if (!inWorkTree(existing)) return undefined;
-    const targets = files.map((file) => path.join(real, file));
+    const { real, existing } = realFolder(root);
+    const own = path.join(real, prefix);
+    if (own === detailDir || own.startsWith(detailDir + path.sep)) return 'local_source_in_detail';
+
+    let inTree = inWorkTree(existing);
+    const seen = new Set<string>();
+    const look = (dir: string): void => {
+      if (seen.has(dir)) return;
+      seen.add(dir);
+      if (statusOf(path.join(dir, '.git'))) inTree = true;
+    };
+    if (!files.every((file) => isPlainTarget(real, `${prefix}/${file}`, look))) return 'local_source_not_ignored';
+    if (!inTree) return undefined;
+    const targets = files.map((file) => path.join(own, file));
     const ignored = git(existing, ['check-ignore', '-z', '--stdin'], targets.map((file) => `${file}\0`).join(''));
     const confirmed = new Set(ignored?.split('\0'));
     return targets.every((file) => confirmed.has(file)) ? undefined : 'local_source_not_ignored';
@@ -213,6 +263,7 @@ class DetailSender {
   reason?: RunArchiveReason;
   error?: string;
 
+  /** What there is to send. A folder that could not be looked into has a slash at its end, and is never in storage */
   private files: string[] = [];
 
   constructor(
@@ -223,23 +274,40 @@ class DetailSender {
   ) {}
 
   async send(timeoutMs: number): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
+    const limit = Number.isNaN(timeoutMs) ? ARCHIVE_TIMEOUT_MS : Math.min(timeoutMs, MAX_TIMEOUT_MS);
+    const deadline = Date.now() + limit;
     const { storage, localDir, target = null } = this.archive;
     if (typeof storage?.write !== 'function') return this.fail('source_not_usable');
+    let detailDir: string;
     try {
-      this.files = detailFiles(this.detail.dir);
+      const status = statusOf(this.detail.dir);
+      if (!status) return;
+      // What is behind a link is not the run's detail, and the runner writes none there
+      if (!status.isDirectory()) return this.fail('read_failed');
+      detailDir = fs.realpathSync(this.detail.dir);
+      this.files = filesUnder(detailDir).sort();
     } catch (error) {
       return this.fail('read_failed', error);
     }
-    if (this.files.length === 0) return;
-    const problem = localDir === undefined ? undefined : localProblem(path.join(localDir, this.prefix), this.files, this.detail.dir);
+    const files = this.files.filter((file) => file !== '' && !file.endsWith('/'));
+    for (const folder of this.files.filter((file) => !files.includes(file))) {
+      this.pending.add(attemptOf(folder));
+      this.fail('read_failed');
+    }
+    if (files.length === 0) return;
+    const problem = localDir === undefined ? undefined : localProblem(localDir, this.prefix, files, detailDir);
     if (problem) return this.fail(problem);
 
-    const sent = readManifest(path.join(this.detail.dir, MANIFEST), this.name, target);
-    for (const file of this.files) {
+    const sent = readManifest(path.join(detailDir, MANIFEST), this.name, target);
+    for (const [i, file] of files.entries()) {
+      // What nobody looked at is not known to be in storage
+      if (Date.now() >= deadline) {
+        for (const left of files.slice(i)) this.pending.add(attemptOf(left));
+        return this.fail('timeout');
+      }
       let content: Buffer;
       try {
-        content = readFile(path.join(this.detail.dir, file));
+        content = readFile(path.join(detailDir, file));
       } catch (error) {
         this.pending.add(attemptOf(file));
         this.fail('read_failed', error);
@@ -252,13 +320,17 @@ class DetailSender {
         continue;
       }
       this.pending.add(attemptOf(file));
-      // After the time is over, the other files are only compared
-      if (this.reason === 'timeout') continue;
+      const key = `${this.prefix}/${file}`;
       try {
-        const left = deadline - Date.now();
-        if (left <= 0 || await within(left, () => storage.write(`${this.prefix}/${file}`, content)) === 'timeout') {
-          this.fail('timeout');
+        if (localDir !== undefined && !isPlainTarget(realFolder(localDir).real, key)) {
+          this.fail('local_source_not_ignored');
           continue;
+        }
+        // Reading took its part of the time
+        const left = deadline - Date.now();
+        if (left <= 0 || await within(left, () => storage.write(key, content)) === 'timeout') {
+          for (const unseen of files.slice(i)) this.pending.add(attemptOf(unseen));
+          return this.fail('timeout');
         }
       } catch (error) {
         this.fail('write_failed', error);
@@ -283,8 +355,13 @@ class DetailSender {
     return files.length === 0 ? undefined : files.every((file) => this.inStorage.has(file));
   }
 
+  /** The attempt folders that have files here */
+  get folders(): Set<string> {
+    return new Set(this.files.map(attemptOf));
+  }
+
   /** A timeout takes the place of an earlier reason: it ends the stop's archive */
-  private fail(reason: RunArchiveReason, error?: unknown): void {
+  fail(reason: RunArchiveReason, error?: unknown): void {
     if (this.reason !== undefined && reason !== 'timeout') return;
     this.reason = reason;
     this.error = error === undefined ? undefined : errorText(error);
@@ -294,27 +371,41 @@ class DetailSender {
 /** The attempt folder that a file is in, or an empty string for a file that belongs to none */
 function attemptOf(file: string): string {
   const [steps, folder, ...rest] = file.split('/');
-  return steps === 'steps' && rest.length > 0 ? folder : '';
+  return steps === 'steps' && rest.length > 0 ? folder ?? '' : '';
 }
 
 /**
- * The attempts a stop handled: those that ran, and earlier ones whose folder had files
- * to send. An earlier one is found by its folder's name, among the steps of the state.
+ * The attempts a stop handled: those that ran, earlier ones whose folder had files to
+ * send, and those of a step whose state does not say yet that its detail is archived
+ * while all of it is now, as after an archive that was cut off before its line was
+ * written. An earlier one is found by its folder's name, among the attempts that the
+ * state counts: a step can make a folder of any name.
+ * @returns `unnamed`, whether files to send are in a folder of no such attempt
  */
-function handledAttempts(runState: RunStateStore, ran: RunStepAttempt[], sender: DetailSender | undefined): RunArchivedAttempt[] {
+function handledAttempts(
+  runState: RunStateStore,
+  ran: RunStepAttempt[],
+  sender: DetailSender | undefined
+): { attempts: RunArchivedAttempt[]; unnamed: boolean } {
+  const steps = new Map(Object.entries(runState.state.phases).flatMap(([phase, state]) =>
+    Object.entries(state.steps ?? {}).map(([step, { attempts = 0, detail }]) =>
+      [attemptFolder(phase, step, 0).slice(0, -1), { phase, step, attempts, known: detail?.archived === true }] as const)));
   const handled = new Map(ran.map((each) => [attemptFolder(each.phase, each.step, each.attempt), each]));
   const earlier = new Map<string, RunStepAttempt>();
-  for (const [phase, { steps }] of Object.entries(runState.state.phases)) {
-    for (const step of Object.keys(steps ?? {})) {
-      for (const folder of sender?.pending ?? []) {
-        const attempt = Number(/\.([1-9][0-9]{0,8})$/.exec(folder)?.[1]);
-        if (!handled.has(folder) && folder === attemptFolder(phase, step, attempt)) earlier.set(folder, { phase, step, attempt });
-      }
-    }
+  let unnamed = false;
+  for (const folder of sender?.folders ?? []) {
+    if (folder === '' || handled.has(folder)) continue;
+    const pending = sender?.pending.has(folder) === true;
+    const [, name = '', number = '0'] = /^(.*\.)([1-9][0-9]{0,8})$/s.exec(folder) ?? [];
+    const step = steps.get(name);
+    const attempt = Number(number);
+    if (!step || attempt < 1 || attempt > step.attempts) unnamed ||= pending;
+    else if (pending || (!step.known && sender?.isArchived(folder) === true)) earlier.set(folder, { phase: step.phase, step: step.step, attempt });
   }
   const byAttempt = [...earlier].sort(([, a], [, b]) => a.attempt - b.attempt);
-  return [...byAttempt, ...handled].map(([folder, { phase, step, attempt }]) =>
+  const attempts = [...byAttempt, ...handled].map(([folder, { phase, step, attempt }]) =>
     ({ phase, step, attempt, archived: sender?.isArchived(folder) === true }));
+  return { attempts, unnamed };
 }
 
 /**
@@ -330,6 +421,8 @@ export async function archiveRunDetail(
   options: ArchiveOptions
 ): Promise<RunDetailArchiveOutcome> {
   const outcome: RunDetailArchiveOutcome = { storage: null, archived: false, files: 0 };
+  // Nothing of the runner comes after this stop to see that git still ignores the detail
+  detail.restoreIgnoreRule();
   try {
     let sender: DetailSender | undefined;
     if (archive) {
@@ -341,7 +434,12 @@ export async function archiveRunDetail(
       else if (archive.problem) outcome.reason = archive.problem;
       else if (run) {
         sender = new DetailSender(detail, archive, name, `runs/${run.planId}/${run.suffix}/detail`);
-        await sender.send(options.timeoutMs);
+        try {
+          await sender.send(options.timeoutMs);
+        } catch (error) {
+          // A storage can be any object that the caller gave
+          sender.fail('write_failed', error);
+        }
         Object.assign(outcome, { archived: sender.complete, files: sender.sentCount, reason: sender.reason, error: sender.error });
       }
       outcome.error ??= archive.error;
@@ -352,11 +450,13 @@ export async function archiveRunDetail(
     } catch {
       // The run does not stop for what its caller does about a warning
     }
-    runState.recordDetailArchive(
-      { storage, archived, files, ...(archive && { attempts: handledAttempts(runState, options.ran, sender) }) },
+    const { attempts, unnamed } = handledAttempts(runState, options.ran, sender);
+    outcome.archived = runState.recordDetailArchive(
+      { storage, archived, files, ...(archive && { attempts }) },
       (phase, step, attempt) => sender?.isArchived(attemptFolder(phase, step, attempt)),
-      reason
-    );
+      reason,
+      unnamed
+    ).archived;
   } catch {
     // The state of the stop is saved. It lacks only what this would have added
   }

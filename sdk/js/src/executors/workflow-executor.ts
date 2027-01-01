@@ -169,7 +169,7 @@ export interface WorkflowExecuteOptions {
    * `runState`, no detail leaves the machine. Nothing about it fails the run
    */
   detailArchive?: RunDetailArchive;
-  /** Longest that the archive of one stop may take, in milliseconds (default 120000) */
+  /** Longest that the archive of one stop may take, in milliseconds (default 120000). A file that is being read is read to its end */
   detailArchiveTimeoutMs?: number;
   /** Callback at each stop of a run with run state, with what was archived. What it throws is ignored */
   onDetailArchive?: (outcome: RunDetailArchiveOutcome) => void;
@@ -352,8 +352,11 @@ export class WorkflowExecutor {
       options.onWarning?.(message);
     };
     const warn = (message: string, code: RunWarningCode, steps?: number): void => {
-      report(message);
-      runState?.recordWarning(code, steps);
+      try {
+        report(message);
+      } finally {
+        runState?.recordWarning(code, steps);
+      }
     };
     // The log writes its own warning about this, once it can be written again
     runState?.onEventWriteFailure(() =>
@@ -378,7 +381,8 @@ export class WorkflowExecutor {
       if (!runState || !detail) return;
       const timeoutMs = options.detailArchiveTimeoutMs ?? ARCHIVE_TIMEOUT_MS;
       const outcome = await archiveRunDetail(runState, detail, options.detailArchive, { ran, timeoutMs, onWarning: report });
-      found(() => options.onDetailArchive?.(outcome));
+      // It can be an async function too
+      void Promise.resolve(found(() => options.onDetailArchive?.(outcome))).catch(() => undefined);
     };
     let bypass: string[];
     try {
