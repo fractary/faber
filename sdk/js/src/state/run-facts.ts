@@ -24,29 +24,31 @@ import type {
 } from './run-state.js';
 
 /** The fields a `fact_not_written` warning can name, as they are called in the record */
-export type RunFactField =
-  | 'sdk_version'
-  | 'cli_version'
-  | 'plugins'
-  | 'plugins.name'
-  | 'plugins.version'
-  | 'plugins.commit'
-  | 'inheritance_chain'
-  | 'workflow_hash'
-  | 'harness'
-  | 'provider'
-  | 'model'
-  | 'session_id'
-  | 'given.command'
-  | 'given.context_files'
-  | 'loaded.harness_version'
-  | 'loaded.model'
-  | 'loaded.plugins'
-  | 'loaded.plugins.name'
-  | 'loaded.plugins.version'
-  | 'loaded.plugins.commit'
-  | 'loaded.skills'
-  | 'user';
+export const RUN_FACT_FIELDS = [
+  'sdk_version',
+  'cli_version',
+  'plugins',
+  'plugins.name',
+  'plugins.version',
+  'plugins.commit',
+  'inheritance_chain',
+  'workflow_hash',
+  'harness',
+  'provider',
+  'model',
+  'session_id',
+  'given.command',
+  'given.context_files',
+  'loaded.harness_version',
+  'loaded.model',
+  'loaded.plugins',
+  'loaded.plugins.name',
+  'loaded.plugins.version',
+  'loaded.plugins.commit',
+  'loaded.skills',
+  'user',
+] as const;
+export type RunFactField = (typeof RUN_FACT_FIELDS)[number];
 
 /** The form of each kind of token. Each has a limit to its length */
 export const FACT_FORMS = {
@@ -79,9 +81,9 @@ const HARNESSES: Record<HarnessType, true> & Record<RunHarness, true> = { 'claud
 export interface RunPlugin {
   name: string | null;
   version: string | null;
-  /** The commit of the repository that holds the plugin */
+  /** The commit of the repository that holds the plugin. Null too when git does not say whether the folder has changes */
   commit: string | null;
-  /** Present and true when the plugin's folder has uncommitted changes */
+  /** Present and true when the plugin's folder has uncommitted changes that git does not ignore */
   modified?: true;
 }
 
@@ -101,7 +103,7 @@ export interface RunFacts {
 export interface RunStepFacts {
   role: RunStepRole;
   kind: RunStepKind;
-  /** Absent for a shell step */
+  /** What the step runs in, which is not always the harness that is configured. Absent for a shell step */
   harness?: RunHarness | null;
   provider: string | null;
   /** Absent for a shell step */
@@ -225,8 +227,7 @@ export function writableLoaded(loaded: RunStepLoaded, leaveOut: LeaveOut): RunSt
   return {
     harness_version: token(loaded.harness_version, FACT_FORMS.version, 'loaded.harness_version', leaveOut),
     model: token(loaded.model, FACT_FORMS.model, 'loaded.model', leaveOut),
-    // A harness's plugins are never looked up for changes
-    plugins: plugins(loaded.plugins, 'loaded.', leaveOut)?.map(({ name, version, commit }) => ({ name, version, commit })) ?? null,
+    plugins: plugins(loaded.plugins, 'loaded.', leaveOut),
     skills: entries(loaded.skills, FACT_LIMITS.skills, 'loaded.skills', leaveOut, (name) =>
       token(name, FACT_FORMS.skill, 'loaded.skills', leaveOut)),
   };

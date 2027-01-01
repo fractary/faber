@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
-import { FACT_FORMS, FACT_LIMITS } from '../run-facts.js';
+import { FACT_FORMS, FACT_LIMITS, RUN_FACT_FIELDS } from '../run-facts.js';
 import type { RunStepFacts } from '../run-facts.js';
 import { RunStateStore } from '../run-state.js';
 import type { RunEvent } from '../run-events.js';
@@ -102,10 +102,7 @@ describe('the schemas in records/', () => {
   });
 
   it('list every field that a warning can name', () => {
-    const union = /export type RunFactField =([^;]*);/.exec(read('sdk/js/src/state/run-facts.ts'))?.[1] ?? '';
-    const fields = [...union.matchAll(/'([^']+)'/g)].map((match) => match[1]);
-    expect(fields).toContain('user');
-    expect(metadata.field.enum).toEqual(fields);
+    expect(metadata.field.enum).toEqual(RUN_FACT_FIELDS);
   });
 });
 

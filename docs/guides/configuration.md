@@ -129,7 +129,7 @@ faber:
     approver_name: true                # Name who approved a step in the run's committed record
 ```
 
-`runs.approver_name` is `true` by default: `workflow-execute --approve` then writes the name of the operating-system user who ran it to the run's state file and event log. Both files are meant to be committed. The name is a label, not proof. Set it to `false` to write no name. The time of the approval is recorded either way.
+`runs.approver_name` is `true` by default: `workflow-execute --approve` then writes the name of the operating-system user who ran it to the run's state file and event log. Both files are meant to be committed. The name is a label, not proof. Set it to `false` to write no name. For a plan in a linked git worktree, a `false` in the config of the main checkout counts too. The time of the approval is recorded either way.
 
 #### Autonomy Levels
 

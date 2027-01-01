@@ -218,7 +218,7 @@
           "$ref": "#/definitions/RunStepKind"
         },
         "harness": {
-          "description": "Absent for a shell step. Null when it is not one of the harnesses",
+          "description": "What the step ran in, which is not always the harness that is configured. Absent for a shell step. Null when it is not known",
           "anyOf": [
             {
               "$ref": "#/definitions/RunHarness"

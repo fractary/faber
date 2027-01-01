@@ -143,6 +143,47 @@ describe('the facts in the record of a run', () => {
     expect(hashes[0]).not.toBe(hashes[1]);
   });
 
+  it('have the hash of the planned workflow, whatever options the run has', async () => {
+    const planPath = await writePlan({
+      id: 'options', phases: { build: { enabled: true, steps: [{ id: 'compile', name: 'Compile', prompt: '!test -e fixed' }] } },
+    });
+    await execute(planPath);
+    const runId = record(planPath).state.run_id;
+    await execute(planPath, '--resume', runId, '--model', 'claude-opus-4-8');
+    await execute(planPath, '--resume', runId, '--model', 'claude-opus-4-8', '--harness', 'api');
+    const hashes = record(planPath).events.filter((event) => event.status === 'started' && event.type.startsWith('workflow_'))
+      .map((event) => event.metadata.workflow_hash);
+    expect(hashes).toHaveLength(3);
+    expect(hashes[0]).toMatch(HASH);
+    expect(new Set(hashes).size).toBe(1);
+  });
+
+  it('have one hash for a workflow that the command and an eval trial ran', async () => {
+    const workflow = {
+      id: 'shared', executor: { provider: 'claude-agent' }, phase_executors: { build: { provider: 'claude-agent' } },
+      phases: { build: { enabled: true, steps: [{ id: 'compile', name: 'Compile', prompt: '!true' }] } },
+    };
+    const planPath = await writePlan(workflow);
+    await execute(planPath);
+    const evalHash = async (content: unknown, name: string): Promise<string> => {
+      const suite = loadEvalSuite(path.join(REPO_ROOT, 'evals', 'fixtures'), ['greet']);
+      const folder = path.join(root, name);
+      const workflows = path.join(folder, 'repo', '.fractary', 'faber', 'workflows');
+      fs.mkdirSync(workflows, { recursive: true });
+      fs.writeFileSync(path.join(workflows, 'shared.json'), JSON.stringify(content));
+      suite.tasks[0].repo = { dir: path.join(folder, 'repo') };
+      suite.tasks[0].workflow = 'shared';
+      const { trials } = await runEvalSuite(suite, { trials: 1, outputDir: path.join(folder, 'results'), workDir: path.join(folder, 'work') });
+      const dir = trials[0].artifacts_dir ?? '';
+      return readRecord(path.join(dir, 'state.json'), path.join(dir, 'events.jsonl')).events[0].metadata.workflow_hash;
+    };
+    const hash = record(planPath).events[0].metadata.workflow_hash;
+    expect(hash).toMatch(HASH);
+    expect(await evalHash(workflow, 'same')).toBe(hash);
+    workflow.phases.build.steps[0].prompt = '!true again';
+    expect(await evalHash(workflow, 'changed')).not.toBe(hash);
+  }, 60_000);
+
   it('name the model, the session and what it was given and loaded for an agent step', async () => {
     const sessions: string[] = [];
     setAgentSdkLoader(() => Promise.resolve({
@@ -211,6 +252,60 @@ describe('the facts in the record of a run', () => {
       expect(state.phases.release.steps.ship).not.toHaveProperty('approved_by');
       expect(events.some((event) => 'user' in event)).toBe(false);
       expect(text).not.toContain('jdoe');
+    });
+
+    describe('in a linked worktree', () => {
+      const OFF = 'faber:\n  runs:\n    approver_name: false\n';
+      const configure = (dir: string, config: string) => {
+        fs.mkdirSync(path.join(dir, '.fractary'), { recursive: true });
+        fs.writeFileSync(path.join(dir, '.fractary', 'config.yaml'), config);
+      };
+
+      /** Approve a step of a plan in a linked worktree that has no config. `cwd` is where the command starts */
+      async function approveInWorktree(prepare: (worktree: string) => string | void) {
+        const git = (...args: string[]) =>
+          execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: root });
+        const planPath = await writePlan({
+          id: 'waits',
+          phases: { release: { enabled: true, steps: [{ id: 'ship', name: 'Ship', prompt: '!true' }] } },
+          autonomy: { level: 'guarded', require_approval_for: ['ship'] },
+        });
+        git('commit', '-q', '--allow-empty', '-m', 'Start');
+        const worktree = path.join(root, '.claude', 'worktrees', 'one');
+        git('worktree', 'add', '-q', worktree, '-b', 'one');
+        const copy = path.join(worktree, path.relative(root, planPath));
+        fs.mkdirSync(path.dirname(copy), { recursive: true });
+        fs.copyFileSync(planPath, copy);
+        process.chdir(prepare(worktree) ?? worktree);
+        await execute(copy);
+        await execute(copy, '--resume', record(copy).state.run_id, '--approve', 'ship');
+        const { state, text } = record(copy);
+        expect(state.status).toBe('completed');
+        return { name: state.phases.release.steps.ship.approved_by, text };
+      }
+
+      it('name who approved when no config says anything', async () => {
+        expect((await approveInWorktree(() => undefined)).name).toBe('jdoe');
+      });
+
+      it.each<[string, (worktree: string) => string | void]>([
+        ['the main checkout\'s config says so', () => configure(root, OFF)],
+        ['the main checkout\'s config says so and the worktree\'s says otherwise', (worktree) => {
+          configure(root, OFF);
+          configure(worktree, 'faber:\n  runs:\n    approver_name: true\n');
+        }],
+        ['the main checkout\'s config cannot be read', () => configure(root, 'faber: [\n')],
+        ['the main checkout\'s config is a link to nothing', () => fs.symlinkSync('missing.yaml', path.join(root, '.fractary', 'config.yaml'))],
+        ['the config where the command starts says so', () => {
+          const other = path.join(root, 'other');
+          configure(other, OFF);
+          return other;
+        }],
+      ])('name nobody when %s', async (_what, prepare) => {
+        const { name, text } = await approveInWorktree(prepare);
+        expect(name).toBeUndefined();
+        expect(text).not.toContain('jdoe');
+      });
     });
 
     it.each(['Jane <b>Doe</b>', 'ACME\\jdoe', '/home/jdoe', `j${'d'.repeat(64)}`])('leave out a name that is not in the form, and say so: %s', async (username) => {

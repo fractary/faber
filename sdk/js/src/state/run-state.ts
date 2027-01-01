@@ -21,7 +21,7 @@ import * as path from 'path';
 import { RUN_ID_MARKER, STEP_ID_FORM, assertPlanId, findInvalidStepIds, parseRunId } from '../paths.js';
 import { getSdkVersion } from '../version.js';
 import { RunEventLog, WORKFLOW_ID_FORM, handlerId, isEventPhase, runEventError, workflowIdForEvent } from './run-events.js';
-import { writableLoaded, writableRunFacts, writableStepFacts, writableUser } from './run-facts.js';
+import { RUN_FACT_FIELDS, writableLoaded, writableRunFacts, writableStepFacts, writableUser } from './run-facts.js';
 import type { RunFactField, RunFacts, RunStepFacts, RunStepLoaded } from './run-facts.js';
 import type {
   RunApprovalReason,
@@ -107,7 +107,7 @@ export interface RunStepState {
   /** What the step does. This and the facts up to `given` are those of the latest attempt */
   role?: RunStepRole;
   kind?: RunStepKind;
-  /** Absent for a shell step. Null when it is not one of the harnesses */
+  /** What the step ran in, which is not always the harness that is configured. Absent for a shell step. Null when it is not known */
   harness?: RunHarness | null;
   /**
    * The executor that ran the step, or `command` for a shell step
@@ -375,9 +375,9 @@ function addUsage(
   }
 }
 
-/** Collects the fields whose value is left out of one line */
-function leftOutFields(before: RunFactField[] = []): { fields: Set<RunFactField>; add: (field: RunFactField) => void } {
-  const fields = new Set(before);
+/** Collects the fields whose value is left out of one line. What an executor lists counts only when it is a field */
+function leftOutFields(before?: unknown): { fields: Set<RunFactField>; add: (field: RunFactField) => void } {
+  const fields = new Set(Array.isArray(before) ? RUN_FACT_FIELDS.filter((field) => before.includes(field)) : []);
   return { fields, add: (field) => void fields.add(field) };
 }
 
@@ -561,7 +561,10 @@ export class RunStateStore {
     this.events.onWriteFailure = callback;
   }
 
-  /** Set what is called once for each field whose value is left out of the record. The log has a warning for it too */
+  /**
+   * Set what is called once for each field whose value is left out of the record.
+   * What it throws is ignored. The log has a warning for it too
+   */
   onFactNotWritten(callback: (field: RunFactField) => void): void {
     this.onFactLeftOut = callback;
   }
@@ -904,7 +907,11 @@ export class RunStateStore {
       if (this.fieldsNotWritten.has(field)) continue;
       this.fieldsNotWritten.add(field);
       this.emit({ type: 'warning', phase, step, metadata: { code: 'fact_not_written', field } });
-      this.onFactLeftOut?.(field);
+      try {
+        this.onFactLeftOut?.(field);
+      } catch {
+        // The run does not stop for a fact, nor for what its caller does about it
+      }
     }
   }
 

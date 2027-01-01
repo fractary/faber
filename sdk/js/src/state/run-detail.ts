@@ -30,8 +30,10 @@ export interface RunDetailOptions {
   onWarning?: (message: string, code: RunWarningCode) => void;
 }
 
-/** Variables that name a repository, which git sets for a hook and the programs it starts */
-const GIT_LOCATION_VARIABLES = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'];
+/** Variables that name a repository or its parts, which git sets for a hook and the programs it starts */
+const GIT_LOCATION_VARIABLES = [
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+];
 
 /**
  * The environment for a question to git about the repository a folder is in. The

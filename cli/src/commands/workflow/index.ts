@@ -35,7 +35,7 @@ import {
   getStatePath,
   getPlanRoot,
   findProjectRoot,
-  loadFaberPluginConfig,
+  mayNameApprover,
 } from '@fractary/faber';
 import type { RunState } from '@fractary/faber';
 import { parsePositiveInteger } from '../../utils/validation.js';
@@ -885,6 +885,7 @@ export function createWorkflowExecuteCommand(): Command {
             planPath: resolvedPath,
             branch,
             cliVersion: getCliVersion(),
+            plannedWorkflow: toExecutorWorkflow(plan.workflow),
             cliHarness: options.harness as any,
             cliModel: options.model,
             runState,
@@ -1019,10 +1020,9 @@ export function createWorkflowExecuteCommand(): Command {
  * Undefined when the project's `faber.runs.approver_name` is false, when its config
  * cannot be read, so that it may say so, and when the system has no name for the user.
  */
-function approverName(projectRoot: string): string | undefined {
+function approverName(planRoot: string): string | undefined {
   try {
-    const { runs } = loadFaberPluginConfig(projectRoot, { allowMissing: true });
-    return runs?.approver_name === false ? undefined : os.userInfo().username;
+    return mayNameApprover(planRoot, process.cwd()) ? os.userInfo().username : undefined;
   } catch {
     return undefined;
   }

@@ -29,11 +29,10 @@ import type {
   StepWorkflowMetadata,
   HarnessType,
   RuntimeDefaults,
-  SessionDescription,
 } from './types.js';
 import { resolveRuntimeConfig, PERMISSION_MODES } from './types.js';
 import { ExecutorRegistry } from './registry.js';
-import { givenFacts, pluginFacts, workflowHash } from './facts.js';
+import { found, givenFacts, pluginFacts, workflowHash } from './facts.js';
 import type { ExecutorWorkflow } from './plan-workflow.js';
 import { applyStepResponse, COMMAND_PROVIDER, findResponseBlock, listedErrors } from './step-response.js';
 import { isShellPrompt } from './providers/claude-agent.js';
@@ -46,7 +45,7 @@ import type {
   StepResultHandling,
   WorkflowAutonomyConfig,
 } from '../workflow/resolver.js';
-import type { RunStateStore, RunStatus } from '../state/run-state.js';
+import type { RunHarness, RunStateStore, RunStatus } from '../state/run-state.js';
 import type { RunStepFacts } from '../state/run-facts.js';
 import type { RunApprovalReason, RunErrorCode, RunWarningCode } from '../state/run-events.js';
 import { RunDetail } from '../state/run-detail.js';
@@ -98,6 +97,11 @@ export interface WorkflowExecuteOptions {
   branch?: string;
   /** Version of the CLI for the run's record, when it is the caller */
   cliVersion?: string;
+  /**
+   * The workflow as planned, before this invocation's options changed it. The run's
+   * record has its hash, and nothing else reads it (default: the workflow that runs)
+   */
+  plannedWorkflow?: ExecutorWorkflow;
 
   /** CLI-level harness override (applies to all steps) */
   cliHarness?: HarnessType;
@@ -261,6 +265,17 @@ export interface StepExecuteResult {
 // Workflow Executor
 // ============================================================================
 
+/**
+ * What a step runs in, by the executor that runs it, for the run's record. A
+ * configured harness that has no executor yet runs in another one (`harnessToExecutor`)
+ */
+const EXECUTOR_HARNESSES: ReadonlyMap<string, RunHarness> = new Map([
+  ['claude-agent', 'claude-code'],
+  ['claude', 'api'],
+  ['openai', 'api'],
+  ['openai-compatible', 'api'],
+]);
+
 export class WorkflowExecutor {
   constructor(private registry: ExecutorRegistry) {}
 
@@ -333,9 +348,9 @@ export class WorkflowExecutor {
     runState?.begin({
       cli_version: options.cliVersion,
       // A harness can load others, from the project's settings: with none to name here, they are not known
-      plugins: plugins?.map((dir) => pluginFacts(path.resolve(workingDirectory, dir))),
+      plugins: pluginFacts(plugins, workingDirectory),
       inheritance_chain: workflow.inheritance_chain,
-      workflow_hash: workflowHash(workflow),
+      workflow_hash: workflowHash(options.plannedWorkflow ?? workflow),
     });
     // Output and error text go to the run's local detail, never to its committed state file
     const detail = runState && new RunDetail(runState, {
@@ -680,31 +695,22 @@ export class WorkflowExecutor {
     context: ExecutionContext & ClaudeAgentExecuteOptions,
   ): RunStepFacts {
     const role = step.role === 'validator' ? 'validator' : 'maker';
-    let config: StepExecutorConfig | undefined;
-    let session: SessionDescription | undefined;
-    try {
-      config = this.routeStep(step, phaseName, workflow, runtimeConfig);
-      if (config.provider === 'claude-agent' && isShellPrompt(step.prompt)) {
-        return { role, kind: 'shell', provider: COMMAND_PROVIDER };
-      }
-      session = this.registry.get(config.provider).describeSession?.(context, config);
-    } catch {
-      // An executor that is not registered ends the step when it is dispatched
+    // An executor that is not registered ends the step when it is dispatched, not here
+    const config = found(() => this.routeStep(step, phaseName, workflow, runtimeConfig));
+    const provider = config?.provider ?? null;
+    if (provider === 'claude-agent' && found(() => isShellPrompt(step.prompt))) {
+      return { role, kind: 'shell', provider: COMMAND_PROVIDER };
     }
+    const session = found(() => config && this.registry.get(config.provider).describeSession?.(context, config));
     return {
       role,
       kind: 'agent',
-      harness: runtimeConfig.harness,
-      provider: config?.provider ?? null,
+      harness: provider === null ? null : EXECUTOR_HARNESSES.get(provider) ?? null,
+      provider,
       model: session?.model,
       // A new session for every attempt: an ID cannot be used twice
       ...(session?.acceptsSessionId && { session_id: randomUUID() }),
-      given: givenFacts(
-        step.prompt,
-        context.workingDirectory,
-        (runtimeConfig.plugins ?? []).map((dir) => path.resolve(context.workingDirectory, dir)),
-        session?.files,
-      ),
+      given: givenFacts(step.prompt, context.workingDirectory, runtimeConfig.plugins, session?.files),
     };
   }
 

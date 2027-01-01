@@ -19,7 +19,7 @@ import type { ExecutorResult } from '../types.js';
 import { RunStateStore } from '../../state/run-state.js';
 import { getSdkVersion } from '../../version.js';
 
-/* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-return */
+/* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-return, @typescript-eslint/explicit-function-return-type */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const MARKER = 'purple-walrus';
@@ -304,6 +304,15 @@ describe('the facts in the record of a run', () => {
       }
     });
 
+    it.each(['opencode', 'codex'])('name the harness that really ran a step that asks for %s', async (harness) => {
+      workflow.phases.build.steps[0].harness = harness;
+      const runState = newRun();
+      await run(runState);
+      expect(sessions).toHaveLength(1);
+      expect(ofType(runState, 'step_start')[0].metadata).toMatchObject({ harness: 'claude-code', provider: 'claude-agent' });
+      expect(savedStep(runState).harness).toBe('claude-code');
+    });
+
     it('do not keep what an earlier attempt said', async () => {
       const agentStep = workflow.phases.build.steps[0];
       statuses = ['failure'];
@@ -354,6 +363,41 @@ describe('the facts in the record of a run', () => {
       expect(committed(runState)).not.toContain('apiKeySource');
       // The command prints this with --json
       expect(JSON.stringify(result)).not.toContain('pack-folder');
+    });
+
+    it('name the commit of each plugin as it is when the session starts, and say that it has changes', async () => {
+      init = { claude_code_version: '2.1.328', model: 'claude-sonnet-5', skills: [], plugins: [{ name: 'acme-pack', path: pack }] };
+      const agent = { name: 'Agent', prompt: 'Go on' };
+      const shell = (id: string, command: string): any => ({ id, name: id, prompt: `!cd '${pack}' && ${command}` });
+      workflow.phases.build.steps = [
+        { ...agent, id: 'one' },
+        shell('commit', "echo 1 > new.md && git add -A && git -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false commit -q -m 'A change'"),
+        { ...agent, id: 'two' },
+        shell('change', 'echo 2 > new.md'),
+        { ...agent, id: 'three' },
+      ];
+      const runState = newRun();
+      await run(runState);
+      const commit = git(pack, 'rev-parse', 'HEAD');
+      expect(commit).not.toBe(packCommit);
+      const plugin = { name: 'acme-pack', version: null };
+      expect(ofType(runState, 'step_complete').flatMap(({ metadata }) => metadata?.loaded?.plugins ?? [])).toEqual([
+        { ...plugin, commit: packCommit }, { ...plugin, commit }, { ...plugin, commit, modified: true },
+      ]);
+    });
+
+    it('keep what is known when one plugin of the report is not one', async () => {
+      const unknown = { name: null, version: null, commit: null };
+      init = {
+        claude_code_version: '2.1.328', model: 'claude-sonnet-5', skills: ['tidy'],
+        plugins: [null, { name: 'nul', path: 'a\0b' }, { name: 'relative', path: '.' }, 5, { name: 'acme-pack', path: pack }],
+      };
+      const runState = newRun();
+      expect((await run(runState)).status).toBe('completed');
+      expect(ofType(runState, 'step_complete').at(-1).metadata.loaded).toEqual({
+        harness_version: '2.1.328', model: 'claude-sonnet-5', skills: ['tidy'],
+        plugins: [unknown, { ...unknown, name: 'nul' }, { ...unknown, name: 'relative' }, unknown, { name: 'acme-pack', version: null, commit: packCommit }],
+      });
     });
 
     it('are on a failed attempt too, and absent when the session reported nothing', async () => {
@@ -407,7 +451,7 @@ describe('the facts in the record of a run', () => {
         inheritance_chain: ['default', null],
       });
       expect(savedStep(runState)).toMatchObject({
-        role: 'maker', harness: null, model: null, given: { command: null, context_files: expect.arrayContaining([{ path: null, name: 'run_settings', hash: null }]) },
+        role: 'maker', harness: 'claude-code', model: null, given: { command: null, context_files: expect.arrayContaining([{ path: null, name: 'run_settings', hash: null }]) },
       });
       expect(committed(runState)).not.toContain(MARKER);
       // Once for each field, on the first step it was left out of
@@ -415,7 +459,6 @@ describe('the facts in the record of a run', () => {
         ['fact_not_written', 'plugins.name', undefined],
         ['fact_not_written', 'plugins.version', undefined],
         ['fact_not_written', 'inheritance_chain', undefined],
-        ['fact_not_written', 'harness', 'code'],
         ['fact_not_written', 'model', 'code'],
         ['fact_not_written', 'given.command', 'code'],
         ['fact_not_written', 'given.context_files', 'code'],
@@ -428,6 +471,214 @@ describe('the facts in the record of a run', () => {
       await run(runState);
       expect(ofType(runState, 'step_complete').at(-1).metadata.loaded.skills).toHaveLength(500);
       expect(warnings(runState)).toEqual([['fact_not_written', 'loaded.skills', 'code']]);
+    });
+  });
+
+  describe('that cannot be looked up', () => {
+    /** An executor of agent steps that answers as it is told */
+    const registryOf = (executor: Record<string, unknown>, result: Record<string, unknown> = {}): ExecutorRegistry => {
+      const registry = new ExecutorRegistry();
+      registry.register('claude-agent', () => ({
+        provider: 'claude-agent',
+        execute: () => Promise.resolve({ output: '{"status":"success","message":"m"}', status: 'success', metadata: { provider: 'x', duration_ms: 1 }, ...result }),
+        validate: () => Promise.resolve({ valid: true }),
+        ...executor,
+      }) as any);
+      return registry;
+    };
+    const runWith = (registry: ExecutorRegistry, runState: RunStateStore, options: Partial<WorkflowExecuteOptions> = {}): Promise<WorkflowExecuteResult> =>
+      new WorkflowExecutor(registry).execute(workflow, { workId: '7', workingDirectory: root, runState, ...options });
+    const statusOf = (runState: RunStateStore): string => JSON.parse(fs.readFileSync(runState.statePath, 'utf-8')).status;
+
+    it.each<[string, unknown, string[]]>([
+      ['text that is no field', [FREE_TEXT, 'model', 7, null], ['model']],
+      ['no list', 5, []],
+      ['a text', 'model', []],
+    ])('count as left out only when an executor names a field, and not for %s', async (_what, facts_not_written, fields) => {
+      const runState = newRun();
+      const told: string[] = [];
+      await runWith(registryOf({}, { facts_not_written }), runState, { onWarning: (message) => told.push(message) });
+      expect(statusOf(runState)).toBe('completed');
+      expect(warnings(runState).map(([, field]) => field)).toEqual(fields);
+      expect(committed(runState) + JSON.stringify(told)).not.toContain(MARKER);
+    });
+
+    it.each<[string, () => Partial<WorkflowExecuteOptions>]>([
+      ['a version of the CLI', () => ({ cliVersion: FREE_TEXT })],
+      ['a model', () => { workflow.phases.build.steps[0].model = FREE_TEXT; return {}; }],
+      ['what a session loaded', () => { init = { claude_code_version: FREE_TEXT }; return {}; }],
+    ])('do not end a run when its caller throws at the warning about %s', async (_what, prepare) => {
+      const options = prepare();
+      const runState = newRun();
+      const result = await run(runState, { ...options, onWarning: () => { throw new Error('The caller fails'); } });
+      expect(result.status).toBe('completed');
+      expect(statusOf(runState)).toBe('completed');
+      expect(savedStep(runState).status).toBe('completed');
+      expect(warnings(runState)).toHaveLength(1);
+    });
+
+    it.each<[string, () => unknown, unknown]>([
+      ['throws', () => { throw new Error(FREE_TEXT); }, null],
+      ['says nothing', () => null, null],
+      ['lists its files as text', () => ({ model: 'm', files: 'x' }), null],
+      ['lists files that are none', () => ({ model: 'm', files: [{}, null, { file: 'a\0b' }] }), Array(3).fill({ path: null, hash: null })],
+    ])('are not known when an executor that is asked about its session %s', async (_what, describeSession, files) => {
+      const runState = newRun();
+      const result = await runWith(registryOf({ describeSession }), runState, { plugins: [pack] });
+      expect(result.status).toBe('completed');
+      // What does not come from the executor is still known
+      expect(savedStep(runState).given).toEqual({ command: { name: 'acme-pack:build', hash: sha256('Build it.\n') }, context_files: files });
+      expect(committed(runState)).not.toContain(MARKER);
+    });
+
+    it('are not known of a plugin whose folder is no path, and still are of the next', async () => {
+      const runState = newRun();
+      const result = await run(runState, { plugins: ['a\0b', 5 as unknown as string, pack] });
+      expect(result.status).toBe('completed');
+      const unknown = { name: null, version: null, commit: null };
+      expect(events(runState)[0].metadata.plugins).toEqual([unknown, unknown, { name: 'acme-pack', version: '1.2.3', commit: packCommit }]);
+      expect(savedStep(runState).given.command.hash).toBe(sha256('Build it.\n'));
+    });
+  });
+
+  describe('that come from files', () => {
+    const contextFile = async (): Promise<unknown> => {
+      const runState = newRun();
+      expect((await run(runState)).status).toBe('completed');
+      return savedStep(runState).given.context_files[0];
+    };
+    const claudeMd = (): string => path.join(root, 'CLAUDE.md');
+
+    it('have no hash for a pipe, a device or a folder', async () => {
+      const notHashed = { path: 'CLAUDE.md', hash: null };
+      fs.rmSync(claudeMd());
+      execFileSync('mkfifo', [claudeMd()]);
+      expect(await contextFile()).toEqual(notHashed);
+      fs.rmSync(claudeMd());
+      fs.symlinkSync('/dev/zero', claudeMd());
+      expect(await contextFile()).toEqual(notHashed);
+      fs.rmSync(claudeMd());
+      fs.mkdirSync(claudeMd());
+      expect(await contextFile()).toEqual(notHashed);
+    });
+
+    it('have a hash up to 10 MiB', async () => {
+      const limit = 10 * 1024 * 1024;
+      fs.truncateSync(claudeMd(), 0);
+      fs.truncateSync(claudeMd(), limit);
+      expect(await contextFile()).toEqual({ path: 'CLAUDE.md', hash: sha256('\0'.repeat(limit)) });
+      fs.truncateSync(claudeMd(), limit + 1);
+      expect(await contextFile()).toEqual({ path: 'CLAUDE.md', hash: null });
+    });
+
+    it('do not confirm what a file outside the run\'s root or the plugin holds', async () => {
+      const secret = path.join(dir, 'secret.md');
+      write(secret, 'A secret.\n');
+      const link = (file: string, target: string): void => {
+        fs.rmSync(file);
+        fs.symlinkSync(target, file);
+      };
+      link(claudeMd(), secret);
+      link(path.join(pack, 'commands', 'build.md'), secret);
+      link(path.join(root, '.claude', 'commands', 'tidy.md'), secret);
+      workflow.phases.build.steps.push({ id: 'tidy', name: 'Tidy', prompt: '/tidy' });
+      const runState = newRun();
+      await run(runState, { plugins: [pack] });
+      expect(savedStep(runState).given.command).toEqual({ name: 'acme-pack:build', hash: null });
+      expect(savedStep(runState).given.context_files[0]).toEqual({ path: 'CLAUDE.md', hash: null });
+      expect(savedStep(runState, 'build', 'tidy').given.command).toEqual({ name: 'tidy', hash: null });
+      expect(committed(runState)).not.toContain(sha256('A secret.\n'));
+
+      // A link that stays inside has the hash of the file it leads to
+      write(path.join(root, 'docs', 'rules.md'), 'Rules.\n');
+      link(claudeMd(), path.join(root, 'docs', 'rules.md'));
+      expect(await contextFile()).toEqual({ path: 'CLAUDE.md', hash: sha256('Rules.\n') });
+    });
+
+    it('name nothing of a plugin whose manifest is a pipe or too large', async () => {
+      const manifest = path.join(pack, '.claude-plugin', 'plugin.json');
+      const nameOf = async (): Promise<unknown> => {
+        const runState = newRun();
+        await run(runState, { plugins: [pack] });
+        return events(runState)[0].metadata.plugins[0].name;
+      };
+      const json = JSON.stringify({ name: 'acme-pack' });
+      write(manifest, json.padEnd(256 * 1024));
+      expect(await nameOf()).toBe('acme-pack');
+      write(manifest, json.padEnd(256 * 1024 + 1));
+      expect(await nameOf()).toBeNull();
+      fs.rmSync(manifest);
+      execFileSync('mkfifo', [manifest]);
+      expect(await nameOf()).toBeNull();
+    });
+  });
+
+  describe('that come from git', () => {
+    it('start no file system monitor that a plugin\'s repository names', async () => {
+      const ran = path.join(dir, 'ran');
+      const monitor = path.join(dir, 'monitor.sh');
+      write(monitor, `#!/bin/sh\necho ran > '${ran}'\n`);
+      fs.chmodSync(monitor, 0o755);
+      git(pack, 'config', 'core.fsmonitor', monitor);
+      init = { claude_code_version: '2.1.328', model: 'claude-sonnet-5', skills: [], plugins: [{ name: 'acme-pack', path: pack }] };
+      const runState = newRun();
+      await run(runState, { plugins: [pack] });
+      expect(events(runState)[0].metadata.plugins[0].commit).toBe(packCommit);
+      expect(fs.existsSync(ran)).toBe(false);
+    });
+
+    it.each(['GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_DIR'])('do not depend on %s', async (variable) => {
+      const before = process.env[variable];
+      process.env[variable] = path.join(dir, 'missing');
+      try {
+        const runState = newRun();
+        await run(runState, { plugins: [pack] });
+        expect(events(runState)[0].metadata.plugins).toEqual([{ name: 'acme-pack', version: '1.2.3', commit: packCommit }]);
+      } finally {
+        if (before === undefined) delete process.env[variable];
+        else process.env[variable] = before;
+      }
+    });
+
+    it('have no commit when git does not say whether the folder has changes', async () => {
+      // git reads the commit without the index, and looks for changes with it
+      write(path.join(pack, '.git', 'index'), 'not an index');
+      const runState = newRun();
+      await run(runState, { plugins: [pack] });
+      expect(events(runState)[0].metadata.plugins).toEqual([{ name: 'acme-pack', version: '1.2.3', commit: null }]);
+    });
+
+    it('are looked up for no more plugins than the record takes', async () => {
+      const log = path.join(dir, 'git.log');
+      const bin = path.join(dir, 'bin');
+      const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf-8' }).trim();
+      write(path.join(bin, 'git'), `#!/bin/sh\npwd >> '${log}'\nexec '${real}' "$@"\n`);
+      fs.chmodSync(path.join(bin, 'git'), 0o755);
+      const folders = Array.from({ length: 130 }, (_each, i) => path.join(dir, 'many', `p${i}`));
+      for (const folder of folders) fs.mkdirSync(folder, { recursive: true });
+      const lookups = (): number => {
+        const seen = fs.readFileSync(log, 'utf-8').split('\n').filter((line) => line.includes('/many/')).length;
+        fs.rmSync(log);
+        return seen;
+      };
+      const PATH = process.env.PATH;
+      process.env.PATH = `${bin}${path.delimiter}${PATH}`;
+      try {
+        const passed = newRun();
+        await run(passed, { plugins: folders });
+        expect(lookups()).toBe(100);
+        expect(events(passed)[0].metadata.plugins).toHaveLength(100);
+        expect(warnings(passed)).toEqual([['fact_not_written', 'plugins', undefined]]);
+
+        init = { claude_code_version: '2.1.328', model: 'claude-sonnet-5', skills: [], plugins: folders.map((folder, i) => ({ name: `p${i}`, path: folder })) };
+        const reported = newRun();
+        await run(reported);
+        expect(lookups()).toBe(100);
+        expect(ofType(reported, 'step_complete').at(-1).metadata.loaded.plugins).toHaveLength(100);
+        expect(warnings(reported)).toEqual([['fact_not_written', 'loaded.plugins', 'code']]);
+      } finally {
+        process.env.PATH = PATH;
+      }
     });
   });
 });

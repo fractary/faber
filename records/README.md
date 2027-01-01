@@ -62,26 +62,28 @@ The facts say what ran a run and its steps. Those of the run are only in the log
 
 Facts come from plugins, workflows, providers and the machine, so the runner writes only a token that is in its form, and never the path of a folder outside the run's root.
 
-- **`null` means not known.** It never means that there was none. A record from before facts were written does not have the fields.
+- **`null` means not known.** It never means that there was none: the runner can name nothing here. A record from before facts were written does not have the fields.
 - **An empty list means that there was none.** An entry that is not known stays in its list, as `null`, or as an object with `null` in it.
 - **A value that is not in its form is left out.** The record has `null` in its place, and no `session_id` or `user` at all. A `warning` with the code `fact_not_written` names the field and the first step it happened on, once for each field while the command runs. A list that is too long is cut, with the same warning.
 
 | Fact | What it is | `null` or absent |
 |---|---|---|
 | `sdk_version`, `cli_version` | Versions of the SDK and of the CLI that ran it | `cli_version` is `null` when another program called the SDK |
-| `plugins` | The plugins that the runner passes to every session, each with `name`, `version` and `commit`. `modified: true` when the plugin's folder has uncommitted changes that git does not ignore | `null` when it passes none: a harness can still load some, see `loaded`. `commit` is `null` when git names no commit that holds the folder, or does not say whether it has changes |
+| `plugins` | The plugins that the runner passes to every session, each with `name`, `version` and `commit`. `modified: true` when the plugin's folder has uncommitted changes that git does not ignore | `null` when the runner passed none, and so does not know here what the harness loaded: see `loaded`. `commit` is `null` when git names no commit that holds the folder, or does not say whether it has changes |
 | `inheritance_chain` | IDs of the workflow and those it extends, as in the plan | `null` when the caller gave none |
-| `workflow_hash` | SHA-256 of the workflow as the executor reads it, as JSON with sorted keys. Two runs with the same hash ran the same workflow. An option such as `--model` with no `--harness` is part of it | |
+| `workflow_hash` | SHA-256 of the workflow as it was planned: the fields that the executor reads, as JSON with sorted keys. Two runs with the same hash ran the same workflow, in the command or in an eval trial. Options of a run such as `--model` are not part of it. A step that an eval task skips is not in the trial's plan, so the hash is another. Each step names the workflow it comes from, so the same file under another ID has another hash too | `null` when the workflow cannot be written as JSON |
 | `role` | `validator` for a step with that role, else `maker` | |
 | `kind` | `agent`, or `shell` for a command | |
-| `harness` | `claude-code`, `opencode`, `codex` or `api` | Absent for a shell step |
+| `harness` | What the step ran in: `claude-code`, `opencode`, `codex` or `api`. A configured harness that has no executor of its own is recorded as the one that ran: today a step with `opencode` or `codex` runs in, and says, `claude-code` | `null` when the executor is not one of FABER's agent executors. Absent for a shell step |
 | `provider` | The executor's name, such as `claude-agent`, or `command` for a shell step | |
 | `model` | The model that the session was asked to use | Absent for a shell step |
 | `session_id` | The session's ID, a new one for every attempt. An `on_failure` handler's session has another, which is not recorded | Absent when the executor takes no ID, and for a shell step |
-| `given.command` | The slash command that the prompt starts with: its `name`, and the `hash` of its file | `null` when the prompt starts with none. `hash` is `null` when the file is not found. The runner looks for `plugin:name` in the plugins it passes, and for `name` in the project's `.claude/` |
-| `given.context_files` | The files that the runner can name for the session, each with its `path` in the run's root and its `hash`: `CLAUDE.md`, `.claude/settings.json`, and the run's settings file. A settings file outside the root has `path: null` and `name: "run_settings"` | `null` when it can name none. A harness can load more than it names. `[]` for an executor that calls a model's API and sends no files |
-| `loaded` | What the session itself reported at its start: `harness_version`, `model`, `plugins` with the commit of each, and the names of its `skills` | Absent when it reported nothing. Each part is `null` when it was not reported |
+| `given.command` | The slash command that the prompt starts with: its `name`, and the `hash` of its file | `null` when the runner can name no command: the prompt starts with none, which does not say that the session used no skill, or its name is not in the form. `hash` is `null` when the file is not found or not hashed (see below). The runner looks for `plugin:name` in the plugins it passes, and for `name` in the project's `.claude/` |
+| `given.context_files` | The files that the runner can name for the session, each with its `path` in the run's root and its `hash`: `CLAUDE.md`, `.claude/settings.json`, and the run's settings file. A settings file outside the root, or one in it whose path is not in the form, has `path: null` and `name: "run_settings"` | `null` when it can name none. A harness can load more than it names. `[]` for an executor that calls a model's API and sends no files |
+| `loaded` | What the session itself reported at its start: `harness_version`, `model`, `plugins`, and the names of its `skills`. The runner looks up each plugin's `commit` and `modified` at that moment, as for `plugins` above | Absent when it reported nothing, and when its report could not be read. Each part is `null` when it was not reported |
 | `user`, in the state file `approved_by` | The operating-system user who ran the command that approved the step. **It is a label, not proof:** anyone who can write the file can write a name | Absent when the project sets `faber.runs.approver_name: false`, when its config cannot be read, or when the system has no name |
+
+Only a regular file of at most 10 MiB is hashed. A command file or a context file that is a link to a file outside the plugin's folder or the run's root has `hash: null`, so that the record does not confirm what a file elsewhere holds. The run's settings file is hashed wherever it is. A `plugin.json` above 256 KiB is not read.
 
 | Form | Pattern |
 |---|---|

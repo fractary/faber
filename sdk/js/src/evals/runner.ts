@@ -11,6 +11,7 @@ import * as path from 'path';
 import { ExecutorRegistry } from '../executors/registry.js';
 import { WorkflowExecutor } from '../executors/workflow-executor.js';
 import type { WorkflowExecuteResult } from '../executors/workflow-executor.js';
+import { toExecutorWorkflow } from '../executors/plan-workflow.js';
 import { RunStateStore } from '../state/run-state.js';
 import type { RunState } from '../state/run-state.js';
 import { WorkflowResolver } from '../workflow/resolver.js';
@@ -141,6 +142,7 @@ async function runTrial(
           planPath: plan.planPath,
           branch: trialWs.branch,
           cliVersion: options.cliVersion,
+          plannedWorkflow: toExecutorWorkflow(runWorkflow),
           runState: state,
           plugins: task.plugins,
           settings: task.settings,
