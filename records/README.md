@@ -11,7 +11,7 @@ The schemas use JSON Schema draft-07.
 | Schema | Describes | Comes from |
 |---|---|---|
 | `schemas/plan.schema.json` | `plan.json`: the resolved workflow as run, and the work item | Written by hand. This file is the definition |
-| `schemas/state.schema.json` | `state-{run_suffix}.json`, version 1: status, times, cost and tokens of a run, its phases and its steps | Generated from the SDK's `RunRecord` type |
+| `schemas/state.schema.json` | `state-{run_suffix}.json`, version 1: status, times, cost and tokens of a run, its phases and its steps, and the facts of each step | Generated from the SDK's `RunRecord` type |
 | `schemas/event.schema.json` | One event: a line of `events.jsonl`, or a file of an `events/` folder | Written by hand from the Event Gateway's `FaberEvent` type |
 
 A cost or a token count that was not reported is absent. It is never zero.
@@ -23,7 +23,7 @@ Most text in a record comes from outside: work item titles, prompts, messages. T
 The runner writes one line to `{run_suffix}/events.jsonl`, beside the state file, at every transition of a run: the run, a phase or a step attempt starts or ends, a step runs again, an approval is asked for or given, and a warning. It writes the line after it has saved the state. The writer is `sdk/js/src/state/run-events.ts`.
 
 - **Only a line with `source: "runner"` counts as a fact,** and only when it matches the schema. An agent session writes files of its own in `{run_suffix}/events/`. Their IDs count separately.
-- **No content, but names.** The names of phases, steps, handlers and the workflow are the workflow's own, as in the state file. A step's ID starts with a lower-case letter and holds only lower-case letters, digits and hyphens: the CLI plans no workflow with another, and the runner starts no run with one. A run from before that check can have one (see below). Everything else in a line is written by code: IDs, times, statuses, numbers, and codes and sentences from fixed lists. It leaves out `user`, `message` and `artifacts`, and an `error` never quotes the step. The state file may keep a failed step's own `message`; an event does not.
+- **No content, but names and facts.** The names of phases, steps, handlers and the workflow are the workflow's own, as in the state file. A step's ID starts with a lower-case letter and holds only lower-case letters, digits and hyphens: the CLI plans no workflow with another, and the runner starts no run with one. A run from before that check can have one (see below). The facts of a run and its steps are tokens of a fixed form ([Facts](#facts)). Everything else in a line is written by code: IDs, times, statuses, numbers, and codes and sentences from fixed lists. It leaves out `message` and `artifacts`, has `user` on `approval_granted` only, and an `error` never quotes the step. The state file may keep a failed step's own `message`; an event does not.
 - **`workflow_id`** is `null` when the workflow's ID is not in the form `widgets-default` or `plugin@marketplace:widgets-default`. The runner starts no run with such an ID, but resumes one from before this was checked. That run's state file has the ID as it is. `workflow_id` is also `null` when the run names no workflow.
 - **Only real numbers.** A cost, a token count, a duration or an exit code that a provider did not report as a number is absent, in the state file too. So is a token count with only one of its two sides. A total counts only what was reported, so it can be too low.
 - **`event_id`** counts from 1 and goes on when the run is resumed. A line that was cut off stays alone on its line, and its ID is used again. An ID above 10^12 is not counted on from.
@@ -32,28 +32,73 @@ The runner writes one line to `{run_suffix}/events.jsonl`, beside the state file
 
 | `type` | `status` | In `metadata` |
 |---|---|---|
-| `workflow_start`, `workflow_resumed` | `started` | `record_version` of the state file (0 when it names none), `writer` of these lines, `workflow_id` |
+| `workflow_start`, `workflow_resumed` | `started` | `record_version` of the state file (0 when it names none), `writer` of these lines, `workflow_id`, and the run's facts: `sdk_version`, `cli_version`, `plugins`, `inheritance_chain`, `workflow_hash`. A resume says them again, because they can have changed |
 | `phase_start`, `phase_complete`, `phase_error`, `phase_skip` | `started`, `completed`, `failed`, `skipped` | Nothing. A phase that was under way when the run stopped does not start again |
-| `step_start` | `started` | `attempt`, counted across resumes |
-| `step_complete`, `step_error` | `completed`, `failed` | `attempt`, `result`, `decided_by`, `exit_code` of a command, `cost_usd`, `tokens_used`. The attempt's `duration_ms` is beside `metadata` |
+| `step_start` | `started` | `attempt`, counted across resumes, and the attempt's facts: `role`, `kind`, `harness`, `provider`, `model`, `session_id`, `given` |
+| `step_complete`, `step_error` | `completed`, `failed` | `attempt`, `result`, `decided_by`, `exit_code` of a command, `cost_usd`, `tokens_used`, and `loaded`. The attempt's `duration_ms` is beside `metadata` |
 | `step_complete` | `skipped` | Nothing: a step of a phase that is disabled |
 | `step_retry` | None | `attempt` that will run, `reason`, and for an `on_failure` handler that ran `handler`, `handler_cost_usd` and `handler_tokens_used` |
 | `approval_request` | `pending` | `reasons`. The run stops, and this is its last line until it is resumed |
-| `approval_granted` | `completed` | Nothing |
+| `approval_granted` | `completed` | Nothing. `user` is beside `metadata`: who approved, when the record has the name |
 | `workflow_complete`, `workflow_error` | `completed`, `failed` | `run_status`, `steps_completed`, `cost_usd`, `tokens_used` and `failure_recoveries` of the whole run |
 | `checkpoint` | `pending` | The same, for a run that stopped `paused` |
-| `warning` | None | `code`, and `steps` when it is about a number of steps |
+| `warning` | None | `code`, `steps` when it is about a number of steps, and `field` when it is about a fact |
 
 | Field | Values |
 |---|---|
 | `decided_by` | `exit_code`, `response_block`, `no_block`, `invalid_block` (a block whose status is unknown), `executor_error` |
 | `reason` | `on_failure_retry`, `handler_asked_retry` |
 | `reasons` | `require_approval_for`, `phase_require_approval`, `pause_before_release` |
-| `code` of a warning | `detail_not_ignored`, `detail_not_written`, `permissions_bypassed`, `events_not_written` |
+| `code` of a warning | `detail_not_ignored`, `detail_not_written`, `permissions_bypassed`, `events_not_written`, `fact_not_written` |
+| `field` of a warning | The fact's name, as in [Facts](#facts): `model`, `plugins.commit`, `loaded.skills`, `user` and so on. Never its value |
 | `error.code` of a step | `exit_code`, `reported_failure`, `pending_input`, `no_response_block`, `invalid_response_block`, `executor_error`, `step_failed` (the program that ran the step did not say how its result was decided) |
 | `error.code` of a phase or a run | `step_failed`, `steps_failed`, `budget_spent`, `unknown_permission_mode`, `run_failed` |
 
 A later minor change can add types, fields and values.
+
+### Facts
+
+The facts say what ran a run and its steps. Those of the run are only in the log. Those of a step attempt are on its `step_start`, and the state file has those of the step's latest attempt, under the same names. `loaded` is only in the log. The writer is `sdk/js/src/state/run-facts.ts`.
+
+Facts come from plugins, workflows, providers and the machine, so the runner writes only a token that is in its form, and never the path of a folder outside the run's root.
+
+- **`null` means not known.** It never means that there was none. A record from before facts were written does not have the fields.
+- **An empty list means that there was none.** An entry that is not known stays in its list, as `null`, or as an object with `null` in it.
+- **A value that is not in its form is left out.** The record has `null` in its place, and no `session_id` or `user` at all. A `warning` with the code `fact_not_written` names the field and the first step it happened on, once for each field while the command runs. A list that is too long is cut, with the same warning.
+
+| Fact | What it is | `null` or absent |
+|---|---|---|
+| `sdk_version`, `cli_version` | Versions of the SDK and of the CLI that ran it | `cli_version` is `null` when another program called the SDK |
+| `plugins` | The plugins that the runner passes to every session, each with `name`, `version` and `commit`. `modified: true` when the plugin's folder has uncommitted changes that git does not ignore | `null` when it passes none: a harness can still load some, see `loaded`. `commit` is `null` when git names no commit that holds the folder, or does not say whether it has changes |
+| `inheritance_chain` | IDs of the workflow and those it extends, as in the plan | `null` when the caller gave none |
+| `workflow_hash` | SHA-256 of the workflow as the executor reads it, as JSON with sorted keys. Two runs with the same hash ran the same workflow. An option such as `--model` with no `--harness` is part of it | |
+| `role` | `validator` for a step with that role, else `maker` | |
+| `kind` | `agent`, or `shell` for a command | |
+| `harness` | `claude-code`, `opencode`, `codex` or `api` | Absent for a shell step |
+| `provider` | The executor's name, such as `claude-agent`, or `command` for a shell step | |
+| `model` | The model that the session was asked to use | Absent for a shell step |
+| `session_id` | The session's ID, a new one for every attempt. An `on_failure` handler's session has another, which is not recorded | Absent when the executor takes no ID, and for a shell step |
+| `given.command` | The slash command that the prompt starts with: its `name`, and the `hash` of its file | `null` when the prompt starts with none. `hash` is `null` when the file is not found. The runner looks for `plugin:name` in the plugins it passes, and for `name` in the project's `.claude/` |
+| `given.context_files` | The files that the runner can name for the session, each with its `path` in the run's root and its `hash`: `CLAUDE.md`, `.claude/settings.json`, and the run's settings file. A settings file outside the root has `path: null` and `name: "run_settings"` | `null` when it can name none. A harness can load more than it names. `[]` for an executor that calls a model's API and sends no files |
+| `loaded` | What the session itself reported at its start: `harness_version`, `model`, `plugins` with the commit of each, and the names of its `skills` | Absent when it reported nothing. Each part is `null` when it was not reported |
+| `user`, in the state file `approved_by` | The operating-system user who ran the command that approved the step. **It is a label, not proof:** anyone who can write the file can write a name | Absent when the project sets `faber.runs.approver_name: false`, when its config cannot be read, or when the system has no name |
+
+| Form | Pattern |
+|---|---|
+| Version | `^[0-9]{1,6}(\.[0-9]{1,6}){1,3}([-+][0-9A-Za-z.+-]{1,40})?$` |
+| Commit | `^([0-9a-f]{40}\|[0-9a-f]{64})$` |
+| Hash | `^sha256:[0-9a-f]{64}$` |
+| Plugin name | `^[a-z0-9][a-z0-9-]{0,99}$` |
+| Skill name | `^([a-z0-9][a-z0-9-]{0,99}:)?[a-z0-9][a-z0-9-]{0,99}$` |
+| Command name | `^([a-z][a-z0-9-]{0,99}:)?[a-z][a-z0-9-]{0,99}$` |
+| Provider | `^[a-z][a-z0-9-]{0,63}$` |
+| Model | `^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}(@([0-9]{8}\|default\|latest))?(\[[a-z0-9]{1,8}\])?$`. A name with a slash cannot be told from a path, so it is left out |
+| Session ID | A UUID in lower case |
+| Path | Relative, at most 20 parts of at most 101 characters: letters, digits, `.`, `_` and `-`. No part is `.` or `..` |
+| User | `^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$` |
+| Entry of `inheritance_chain` | As `workflow_id` |
+
+A list holds at most 100 `plugins`, 500 `skills`, 50 entries of `inheritance_chain` and 20 `context_files`.
 
 ### What the schemas do not check
 
@@ -67,7 +112,7 @@ These checks are the reader's:
 
 ### Change the state schema
 
-Change the types in `sdk/js/src/state/run-state.ts`, then run this in `sdk/js`, and commit the result:
+Change the types in `sdk/js/src/state/run-state.ts`, and the form of a fact also in `run-facts.ts` beside it and in `schemas/event.schema.json`. Then run this in `sdk/js`, and commit the result:
 
 ```bash
 npm run generate:schema
@@ -96,12 +141,12 @@ Each folder is laid out as a runs folder (`.fractary/faber/runs/`), so a reader 
 
 | Folder | Holds |
 |---|---|
-| `version-1/` | The current shape: one plan with five runs. One completed after an approval, one failed after a retry, one waits for an approval, and one stopped while a step ran: the `-2` at the end of its name means it started in the same second as another. The fifth, of 15:00, is a run that a session took over, so its writer is `session`. Each has the event log the runner would have written. The log of the fifth ends with the failed test: the runner was killed while the step's `on_failure` handler ran, and what the session did afterwards is in no line |
+| `version-1/` | The current shape: runs of two plans. `acme-widgets-7` has five runs, from before facts were written. One completed after an approval, one failed after a retry, one waits for an approval, and one stopped while a step ran: the `-2` at the end of its name means it started in the same second as another. The fifth, of 15:00, is a run that a session took over, so its writer is `session`. Each has the event log the runner would have written. The log of the fifth ends with the failed test: the runner was killed while the step's `on_failure` handler ran, and what the session did afterwards is in no line. `acme-widgets-8`, whose plan is not here, has one run with every fact: shell and agent steps, a retry, a step on a plain API, a validator, a model and a skill name that were left out, an approval by `jdoe`, and another `workflow_hash` after the resume |
 | `version-0/` | The same shape without `record_version` and `writer`: a failed and a completed CLI run, a plugin run with its `sessions` and its `events/` folder, and a plugin run that names its writer, `session`. The failed run's `error` holds step output, as it did before version 1 |
 | `phases-as-list/` | An older shape: `phases` and `steps` are lists, with `current_step`, `sessions` and `work_items` |
 | `plugin-state-schema/` | The shape of the state schema the plugin had before this folder existed |
 | `org-project-uuid/` | The older layout `{org}/{project}/{uuid}/` with the Event Gateway's `state.json`, `metadata.json` and `events/`. Events 5 to 8 are as agent sessions wrote them by hand: without `source`, two without `event_id`, and one of a type that is not in the list. `events.jsonl` is that folder as the gateway consolidates it |
-| `hostile/` | Version 1 records a careless reader would trust. One is valid, and its text is hard to handle: markup, terminal escape sequences, orders to the reader, paths, ref names, hidden characters, half of a surrogate pair, very long strings, and keys such as `__proto__` (`acme-widgets-13`). Also a record whose IDs are not in FABER's forms, which is not valid (`acme-widgets-14`), and a valid one whose `run_id` and `plan_id` name another run than its file and folder (`acme-widgets-15`). The run `acme-widgets-16` failed, and its event log is hard to read: a line of another source and a line with text that the runner never writes both say that it passed, a line with text in the place of a token count and a line whose step ID is a sentence say so too, two IDs occur twice, one is out of order, one line is a list, and the last line is cut off |
+| `hostile/` | Version 1 records a careless reader would trust. One is valid, and its text is hard to handle: markup, terminal escape sequences, orders to the reader, paths, ref names, hidden characters, half of a surrogate pair, very long strings, and keys such as `__proto__` (`acme-widgets-13`). Also a record whose IDs are not in FABER's forms, which is not valid (`acme-widgets-14`), and a valid one whose `run_id` and `plan_id` name another run than its file and folder (`acme-widgets-15`). The run `acme-widgets-16` failed, and its event log is hard to read: a line of another source and a line with text that the runner never writes both say that it passed, a line with text in the place of a token count and a line whose step ID is a sentence say so too, two IDs occur twice, one is out of order, one line is a list, and the last line is cut off. The run `acme-widgets-17` has text in the place of facts, in its state file and its log: markup, orders to the reader, folders, and a user on a line that may have none |
 | `unreadable/` | Two state files that are not JSON: one is cut off, one never was. A reader counts them and does not drop them silently |
 
 `fixtures/index.json` lists every file:

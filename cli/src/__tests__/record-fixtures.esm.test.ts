@@ -119,8 +119,27 @@ describe('the sample records', () => {
       const [phase, step] = id.split(':');
       const { attempts, result, duration_ms, started_at, completed_at, cost_usd, tokens_used } = state.phases[phase].steps[step];
       const { metadata } = event;
-      expect({ id, attempt: metadata.attempt, result: metadata.result, cost: metadata.cost_usd, tokens: metadata.tokens_used, duration: event.duration_ms, at: event.timestamp })
+      // Cost and tokens in the state are those of all the step's attempts
+      const spent = events.filter((other) => `${other.phase}:${other.step}` === id && /^step_(complete|error)$/.test(other.type)).map((other) => other.metadata);
+      const sum = (key: 'cost_usd' | 'tokens_used', side?: string) => {
+        const reported = spent.filter((each) => each[key] !== undefined).map((each) => side ? each[key][side] : each[key]);
+        return reported.length > 0 ? reported.reduce((total, each) => total + each, 0) : undefined;
+      };
+      const cost = sum('cost_usd');
+      const tokens = sum('tokens_used', 'input') === undefined ? undefined : { input: sum('tokens_used', 'input'), output: sum('tokens_used', 'output') };
+      expect({ id, attempt: metadata.attempt, result: metadata.result, cost, tokens, duration: event.duration_ms, at: event.timestamp })
         .toEqual({ id, attempt: attempts, result, cost: cost_usd, tokens: tokens_used, duration: duration_ms, at: completed_at ?? started_at });
+    }
+
+    // So are the facts of each step, and who approved it
+    const factsOf = ({ role, kind, harness, provider, model, session_id, given }: Record<string, unknown>) =>
+      ({ role, kind, harness, provider, model, session_id, given });
+    const started = new Map(events.filter((event) => event.type === 'step_start').map((event) => [`${event.phase}:${event.step}`, event]));
+    const approved = new Map(events.filter((event) => event.type === 'approval_granted').map((event) => [`${event.phase}:${event.step}`, event]));
+    for (const [id, event] of started) {
+      const [phase, step] = id.split(':');
+      const saved = state.phases[phase].steps[step];
+      expect({ id, ...factsOf(saved), user: saved.approved_by }).toEqual({ id, ...factsOf(event.metadata), user: approved.get(id)?.user });
     }
 
     const ending = events.at(-1);
@@ -215,6 +234,36 @@ describe('the sample records', () => {
     expect(other.valid).toBe(true);
     expect(other.path).not.toContain(state.plan_id);
     expect(path.basename(other.path)).not.toBe(`state-${state.run_id.split('-run-')[1]}.json`);
+  });
+
+  it('hold text in the place of each kind of fact, and every one is refused', () => {
+    const all = new Ajv({ strict: true, allowUnionTypes: true, validateFormats: false, allErrors: true });
+    const refused = (schema: string, value: unknown) => {
+      const validate = all.compile({ ...readJson(path.join(SCHEMAS, schema)), $id: undefined });
+      validate(value);
+      return [...new Set((validate.errors ?? []).filter((error) => error.keyword !== 'if' && error.keyword !== 'anyOf' && error.keyword !== 'type').map((error) => error.instancePath))];
+    };
+    const [stateEntry, logEntry] = index.filter((entry) => entry.path.startsWith('hostile/acme-widgets-17/'));
+
+    const step = '/phases/build/steps/implement';
+    expect(refused('state.schema.json', readJson(path.join(FIXTURES, stateEntry.path))).sort()).toEqual([
+      'approved_by', 'given/command/hash', 'given/command/name', 'given/context_files/0/path', 'harness', 'model', 'provider', 'session_id',
+    ].map((field) => `${step}/${field}`));
+
+    const log = readLog(path.join(FIXTURES, logEntry.path));
+    expect((logEntry.invalid_lines ?? []).map((line) => refused('event.schema.json', log[line - 1]))).toEqual([
+      ['/metadata/plugins/0/name'],
+      ['/metadata/plugins/0/path'],
+      ['/metadata/workflow_hash'],
+      ['/metadata/model'],
+      ['/metadata/session_id'],
+      ['/metadata/given/command/name'],
+      ['/metadata/given/context_files/0/path'],
+      ['/metadata/loaded/skills/1'],
+      ['/user'],
+      ['/user'],
+      ['/metadata/field'],
+    ]);
   });
 
   it('of version 0 in the current shape lack only the version and the writer', () => {

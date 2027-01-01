@@ -1,0 +1,204 @@
+{
+  "record_version": 1,
+  "writer": {
+    "name": "runner",
+    "version": "2.5.6"
+  },
+  "run_id": "acme-widgets-8-run-2030-03-05T10-00-00Z",
+  "plan_id": "acme-widgets-8",
+  "work_id": "8",
+  "workflow_id": "widgets-release",
+  "status": "completed",
+  "current_phase": "release",
+  "current_step_id": "release:create-pr",
+  "phases": {
+    "frame": {
+      "status": "completed",
+      "steps": {
+        "fetch-issue": {
+          "status": "completed",
+          "started_at": "2030-03-05T10:00:01.000Z",
+          "attempts": 1,
+          "role": "maker",
+          "kind": "shell",
+          "provider": "command",
+          "result": "success",
+          "completed_at": "2030-03-05T10:00:02.000Z",
+          "duration_ms": 840
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-05T10:00:01.000Z",
+      "completed_at": "2030-03-05T10:00:02.000Z"
+    },
+    "architect": {
+      "status": "skipped",
+      "enabled": false,
+      "steps": {},
+      "retry_count": 0
+    },
+    "build": {
+      "status": "completed",
+      "steps": {
+        "implement": {
+          "status": "completed",
+          "started_at": "2030-03-05T10:04:04.000Z",
+          "attempts": 2,
+          "role": "maker",
+          "kind": "agent",
+          "harness": "claude-code",
+          "provider": "claude-agent",
+          "model": "claude-sonnet-5",
+          "session_id": "00000000-0000-4000-8000-000000000002",
+          "given": {
+            "command": {
+              "name": "acme-pack:implement",
+              "hash": "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+            },
+            "context_files": [
+              {
+                "path": "CLAUDE.md",
+                "hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+              },
+              {
+                "path": ".claude/settings.json",
+                "hash": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+              },
+              {
+                "path": null,
+                "name": "run_settings",
+                "hash": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+              }
+            ]
+          },
+          "result": "success",
+          "completed_at": "2030-03-05T10:09:04.000Z",
+          "duration_ms": 300000,
+          "cost_usd": 1.25,
+          "tokens_used": {
+            "input": 71000,
+            "output": 9200
+          }
+        },
+        "summarize": {
+          "status": "completed",
+          "started_at": "2030-03-05T10:09:05.000Z",
+          "attempts": 1,
+          "role": "maker",
+          "kind": "agent",
+          "harness": "api",
+          "provider": "claude",
+          "model": "claude-sonnet-5",
+          "given": {
+            "command": null,
+            "context_files": []
+          },
+          "result": "success",
+          "completed_at": "2030-03-05T10:09:15.000Z",
+          "duration_ms": 10000,
+          "tokens_used": {
+            "input": 900,
+            "output": 200
+          }
+        }
+      },
+      "retry_count": 1,
+      "started_at": "2030-03-05T10:00:03.000Z",
+      "completed_at": "2030-03-05T10:09:15.000Z"
+    },
+    "evaluate": {
+      "status": "completed",
+      "steps": {
+        "review": {
+          "status": "completed",
+          "started_at": "2030-03-05T10:09:16.000Z",
+          "attempts": 1,
+          "role": "validator",
+          "kind": "agent",
+          "harness": "claude-code",
+          "provider": "claude-agent",
+          "model": null,
+          "session_id": "00000000-0000-4000-8000-000000000003",
+          "given": {
+            "command": {
+              "name": "acme-pack:review",
+              "hash": null
+            },
+            "context_files": [
+              {
+                "path": "CLAUDE.md",
+                "hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+              },
+              {
+                "path": ".claude/settings.json",
+                "hash": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+              },
+              {
+                "path": null,
+                "name": "run_settings",
+                "hash": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+              }
+            ]
+          },
+          "result": "success",
+          "completed_at": "2030-03-05T10:11:16.000Z",
+          "duration_ms": 120000,
+          "cost_usd": 0.25,
+          "tokens_used": {
+            "input": 12000,
+            "output": 900
+          }
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-05T10:09:16.000Z",
+      "completed_at": "2030-03-05T10:11:16.000Z"
+    },
+    "release": {
+      "status": "completed",
+      "steps": {
+        "create-pr": {
+          "status": "completed",
+          "approved_at": "2030-03-05T11:00:01.000Z",
+          "approved_by": "jdoe",
+          "started_at": "2030-03-05T11:00:02.000Z",
+          "attempts": 1,
+          "role": "maker",
+          "kind": "shell",
+          "provider": "command",
+          "result": "success",
+          "completed_at": "2030-03-05T11:00:05.000Z",
+          "duration_ms": 2900
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-05T10:11:17.000Z",
+      "completed_at": "2030-03-05T11:00:05.000Z"
+    }
+  },
+  "steps_completed": [
+    "frame:fetch-issue",
+    "build:implement",
+    "build:summarize",
+    "evaluate:review",
+    "release:create-pr"
+  ],
+  "artifacts": {},
+  "started_at": "2030-03-05T10:00:00.000Z",
+  "updated_at": "2030-03-05T11:00:06.000Z",
+  "failure_recoveries": [
+    {
+      "step": "build:implement",
+      "attempt": 1,
+      "action": "retry",
+      "reason": "on_failure is retry, retry 1 of 1",
+      "timestamp": "2030-03-05T10:04:04.000Z"
+    }
+  ],
+  "completed_at": "2030-03-05T11:00:06.000Z",
+  "cost_usd": 1.5,
+  "tokens_used": {
+    "input": 83900,
+    "output": 10300
+  }
+}
