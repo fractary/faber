@@ -93,6 +93,39 @@ describe('RunStateStore', () => {
       }
     );
 
+    it.each(['Run-Tests', 'run_tests', 'run tests', '../up', '1-test', '', 'test\n', undefined])(
+      'refuses the step ID %j by its place, also in a disabled phase, and writes nothing',
+      (id) => {
+        const steps = [{ id: 'one' }, { id: id as string }];
+        const create = (phases: RunPlanInfo['phases']): RunStateStore => RunStateStore.create(planDir, { ...PLAN, phases });
+        expect(() => create({ build: { enabled: true, steps } })).toThrow('Invalid step ID format: step 2 of phase build. A step ID ');
+        expect(() => create({ release: { enabled: false, steps } })).toThrow('Invalid step ID format: step 2 of phase release. ');
+        // A phase's name can be free text too
+        expect(() => create({ 'odd phase': { enabled: true, steps } })).toThrow('Invalid step ID format: step 2 of phase number 1. ');
+        expect(fs.readdirSync(planDir)).toEqual([]);
+      }
+    );
+
+    it.each(['/home/jane/my flow', 'My flow', 'default\n', '../../default', '', 'a'.repeat(300)])(
+      'refuses the workflow ID %j and writes nothing',
+      (workflowId) => {
+        expect(() => RunStateStore.create(planDir, { ...PLAN, workflowId })).toThrow('Invalid workflow ID format. ');
+        expect(fs.readdirSync(planDir)).toEqual([]);
+      }
+    );
+
+    it('loads a run whose step and workflow IDs are outside the form', () => {
+      const store = RunStateStore.create(planDir, PLAN);
+      const state = { ...readState(store), workflow_id: 'My flow' };
+      state.phases.build.steps = { 'Run tests': { status: 'pending' } };
+      fs.writeFileSync(store.statePath, JSON.stringify(state));
+
+      const loaded = RunStateStore.load(planDir, store.runId);
+      loaded.begin();
+      loaded.startStep('build', 'Run tests');
+      expect(readState(loaded)).toMatchObject({ workflow_id: 'My flow', current_step_id: 'build:Run tests' });
+    });
+
     it('records a numeric work ID as a string, and a missing one as null', () => {
       expect(readState(RunStateStore.create(planDir, { ...PLAN, workId: 42 })).work_id).toBe('42');
       expect(readState(RunStateStore.create(planDir, { ...PLAN, workId: undefined })).work_id).toBeNull();

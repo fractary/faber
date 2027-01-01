@@ -1239,6 +1239,73 @@ describe('WorkflowResolver', () => {
     });
   });
 
+  describe('The form of IDs', () => {
+    const step = (id: string): { id: string; name: string; prompt: string } => ({ id, name: 'N', prompt: 'p' });
+
+    it.each(['Run-Tests', 'run_tests', 'run.tests', 'run tests', '1-test', '-test', '', 'test\n', '<b>test</b>'])(
+      'refuses the step ID %j, and names its place only',
+      async (id) => {
+        createWorkflow('project', 'odd-step', {
+          id: 'odd-step',
+          phases: { build: { steps: [step('compile'), step(id)] } },
+        });
+
+        const error = await resolver.resolveWorkflow('odd-step').catch((e: Error) => e);
+
+        expect(error).toMatchObject({
+          name: 'InvalidStepIdError',
+          message:
+            'Invalid step IDs found: step 2 of build.steps in workflow odd-step. ' +
+            'A step ID starts with a lower-case letter and holds only lower-case letters, digits and hyphens, such as run-tests',
+        });
+      }
+    );
+
+    it('names every place, also in an inherited workflow and a disabled phase, and refuses a missing ID', async () => {
+      createWorkflow('fractary-faber', 'odd-base', {
+        id: 'odd-base',
+        phases: { build: { pre_steps: [step('fine'), step('Not Fine')] } },
+      });
+      createWorkflow('project', 'odd-child', {
+        id: 'odd-child',
+        extends: 'faber@fractary-faber:odd-base',
+        phases: {
+          build: { steps: [{ name: 'N', prompt: 'p' } as never] },
+          release: { enabled: false, post_steps: [step('Ship It'), step('Ship It')] },
+        },
+      });
+
+      await expect(resolver.resolveWorkflow('odd-child')).rejects.toThrow(
+        'Invalid step IDs found: step 2 of build.pre_steps in workflow faber@fractary-faber:odd-base, ' +
+        'step 1 of build.steps in workflow odd-child, step 1 of release.post_steps in workflow odd-child, ' +
+        'step 2 of release.post_steps in workflow odd-child. '
+      );
+    });
+
+    it('allows a step ID outside the form that the workflow skips', async () => {
+      createWorkflow('project', 'skips-odd', {
+        id: 'skips-odd',
+        skip_steps: ['Not Fine'],
+        phases: { build: { steps: [step('fine'), step('Not Fine')] } },
+      });
+      const resolved = await resolver.resolveWorkflow('skips-odd');
+      expect(resolved.phases.build.steps.map((s) => s.id)).toEqual(['fine']);
+    });
+
+    it.each(['My flow', 'my_flow', '../flow', '', 'a'.repeat(201)])('refuses the workflow ID %j', async (id) => {
+      createWorkflow('project', 'odd-id', { id });
+      await expect(resolver.resolveWorkflow('odd-id')).rejects.toMatchObject({
+        name: 'InvalidWorkflowError',
+        message: expect.stringContaining('Invalid workflow odd-id: its "id" is not in the form'),
+      });
+    });
+
+    it.each(['flow', 'widgets@acme-widgets:flow', undefined])('allows the workflow ID %j', async (id) => {
+      createWorkflow('project', 'fine-id', { id });
+      expect((await resolver.resolveWorkflow('fine-id')).id).toBe(id);
+    });
+  });
+
   describe('Phase max_retries', () => {
     it('carries max_retries for any phase, and defaults evaluate to 3', async () => {
       createWorkflow('project', 'retries', {
