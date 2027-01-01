@@ -215,8 +215,8 @@ The config is that of the plan's own root, or of the main checkout when a linked
 | `git_failed` | `save_not_written` | Git did not write an object or the ref |
 | `no_remote` | `save_not_pushed` | The repository has no remote `origin` |
 | `push_refused` | `save_not_pushed` | The code host answers, and does not have the save: it did not take it, for example by a rule, or a `pre-push` hook of the project stopped the push |
-| `push_failed` | `save_not_pushed` | The code host did not say what it has: no connection, or no sign-in. Nothing asks a person for a password, so the sign-in must be one that git has: a credential helper or an SSH key |
-| `push_timeout` | `save_not_pushed` | The code host did not answer in time |
+| `push_failed` | `save_not_pushed` | The code host did not say what it has: no connection, or no sign-in. The runner does not ask for a password on the terminal. Git uses an SSH key, a credential helper or an askpass program when one is set |
+| `push_timeout` | `save_not_pushed` | The code host did not answer in time, or nobody answered the prompt of an askpass program |
 
 **One runner at a time.** Before a run starts or is resumed, and before its record is changed, the runner checks that no other has it. When one has, the command exits with code 1 and one sentence, no step runs, and the state file and the log stay as they were:
 

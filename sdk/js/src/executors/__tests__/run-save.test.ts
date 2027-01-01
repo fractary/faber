@@ -857,26 +857,90 @@ describe('the saves of a run', () => {
     expect(gitIn(remote, 'for-each-ref', '--format=%(refname)').split('\n')).toEqual([refOf(runState), 'refs/heads/main']);
   });
 
-  it.each(['GIT_ASKPASS', 'SSH_ASKPASS', 'core.askPass'])('ask nobody for a password, also with %s', async (how) => {
-    const server = http.createServer((_request, response) => {
-      response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="x"' });
-      response.end();
-    });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    try {
+  describe('to a code host that wants a password', () => {
+    let server: http.Server;
+    /** An askpass program, set in one of the ways that git knows */
+    const askpass = (how: string, answer: string): void => {
       const ask = path.join(dir, 'ask');
-      fs.writeFileSync(ask, `#!/bin/sh\necho "$1" >> '${dir}/asked'\necho x\n`, { mode: 0o755 });
-      git('remote', 'set-url', 'origin', `http://127.0.0.1:${(server.address() as AddressInfo).port}/x.git`);
+      fs.writeFileSync(ask, `#!/bin/sh\necho "$1" >> '${dir}/asked'\n${answer}\n`, { mode: 0o755 });
       if (how === 'core.askPass') git('config', how, ask);
       else process.env[how] = ask;
+    };
+
+    beforeEach(async () => {
+      for (const name of ['GIT_ASKPASS', 'SSH_ASKPASS']) delete process.env[name];
       process.env.no_proxy = '127.0.0.1';
-      const runState = newRun();
-      await run(runState, { save: 'push' });
-      expect(warnings(runState)).toEqual(['save_not_pushed push_failed']);
-      expect(fs.existsSync(path.join(dir, 'asked'))).toBe(false);
-    } finally {
+      gitIn(remote, 'config', 'http.receivepack', 'true');
+      const backend = path.join(gitIn(root, '--exec-path'), 'git-http-backend');
+      const password = `Basic ${Buffer.from(`jo:${MARKER}`).toString('base64')}`;
+      server = http.createServer((request, response) => {
+        if (request.headers.authorization !== password) {
+          response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="x"' }).end();
+          return;
+        }
+        // The server that comes with git is a CGI program
+        const url = new URL(request.url ?? '/', 'http://localhost');
+        const cgi = spawn(backend, [], {
+          stdio: ['pipe', 'pipe', 'ignore'],
+          env: {
+            ...process.env, GIT_PROJECT_ROOT: dir, GIT_HTTP_EXPORT_ALL: '1', REMOTE_USER: 'jo', REQUEST_METHOD: request.method, PATH_INFO: url.pathname,
+            QUERY_STRING: url.search.slice(1), CONTENT_TYPE: request.headers['content-type'] ?? '', GIT_PROTOCOL: String(request.headers['git-protocol'] ?? ''),
+            HTTP_CONTENT_ENCODING: String(request.headers['content-encoding'] ?? ''),
+          },
+        });
+        request.pipe(cgi.stdin);
+        const parts: Buffer[] = [];
+        cgi.stdout.on('data', (part: Buffer) => parts.push(part));
+        cgi.on('close', () => {
+          const all = Buffer.concat(parts);
+          const end = all.indexOf('\r\n\r\n');
+          const headers = all.subarray(0, end).toString().split('\r\n').map((line) => line.split(/: (.*)/));
+          const status = headers.find(([name]) => name === 'Status')?.[1] ?? '200';
+          response.writeHead(parseInt(status, 10), Object.fromEntries(headers.filter(([name]) => name !== 'Status').map(([name, value]) => [name, value])));
+          response.end(all.subarray(end + 4));
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      git('remote', 'set-url', 'origin', `http://jo@127.0.0.1:${(server.address() as AddressInfo).port}/${path.basename(remote)}`);
+    });
+
+    afterEach(async () => {
+      server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));
-    }
+    });
+
+    it.each(['GIT_ASKPASS', 'SSH_ASKPASS', 'core.askPass'])('sign in with the program of %s', async (how) => {
+      askpass(how, `echo ${MARKER}`);
+      const runState = newRun();
+      expect(await run(runState, { save: 'required' })).toMatchObject({ run_status: 'completed' });
+      expect(warnings(runState)).toEqual([]);
+      expect(tip(runState, remote)).toBe(tip(runState));
+      expect(fs.readFileSync(path.join(dir, 'asked'), 'utf-8')).toContain('Password');
+      expect(fs.readFileSync(runState.statePath, 'utf-8') + fs.readFileSync(runState.eventsPath, 'utf-8')).not.toContain(MARKER);
+    });
+
+    it('end a program that never answers at the time limit, and the run goes on', async () => {
+      const pids = path.join(dir, 'pids');
+      askpass('GIT_ASKPASS', `echo $$ >> '${pids}'\nexec sleep 60`);
+      const runState = newRun();
+      const started = Date.now();
+      expect(await run(runState, { save: 'push', savePushTimeoutMs: 1000 })).toMatchObject({ run_status: 'completed' });
+      expect(Date.now() - started).toBeLessThan(20_000);
+      expect(ran).toEqual(['code', 'test']);
+      expect(warnings(runState)).toEqual(['save_not_pushed push_timeout']);
+      // At the start, after each step and at the stop, and none of them is left
+      const asked = fs.readFileSync(pids, 'utf-8').trim().split('\n');
+      expect(asked).toHaveLength(4);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const left = spawnSync('ps', ['-o', 'stat=', '-p', asked.join(',')], { encoding: 'utf-8' }).stdout.split('\n');
+      expect(left.filter((stat) => stat.trim() !== '' && !stat.trim().startsWith('Z'))).toEqual([]);
+    }, 30_000);
+
+    it('ask nobody at the terminal without such a program', async () => {
+      const runState = newRun();
+      expect(await run(runState, { save: 'push' })).toMatchObject({ run_status: 'completed' });
+      expect(warnings(runState)).toEqual(['save_not_pushed push_failed']);
+    });
   });
 
   it('wait once in each save point for a code host that never answers', async () => {

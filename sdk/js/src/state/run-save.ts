@@ -115,17 +115,12 @@ class NotSaved extends Error {
 }
 
 /**
- * The environment of every call to git here. Nothing can ask a person a question: not
- * the terminal, and no program that is set for it. An empty GIT_ASKPASS also takes the
- * place of `core.askPass` and SSH_ASKPASS. Credential helpers and the SSH command stay.
+ * The environment of every call to git here. Nothing asks at the terminal. An askpass
+ * program that is set can give the sign-in, as a credential helper can: one that waits
+ * for a person ends with the call's time limit.
  */
 function saveEnvironment(): NodeJS.ProcessEnv {
-  const env = {
-    ...gitEnvironment(),
-    GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never', GCM_INTERACTIVE: 'never', GIT_OPTIONAL_LOCKS: '0',
-  };
-  delete (env as NodeJS.ProcessEnv).SSH_ASKPASS;
-  return env;
+  return { ...gitEnvironment(), GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_OPTIONAL_LOCKS: '0' };
 }
 
 interface GitOptions {
