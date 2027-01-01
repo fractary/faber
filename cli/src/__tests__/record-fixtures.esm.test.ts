@@ -148,8 +148,11 @@ describe('the sample records', () => {
     // Only the lines that the runner wrote, and that match the schema, say how the step ended
     const ended = events.filter((event) => /^step_(complete|error)$/.test(event?.type));
     expect(ended.map((event) => [event.source, event.status, errorsOf('event.schema.json', event) === null]))
-      .toEqual([['runner', 'failed', true], ['workflow-run', 'completed', true], ['runner', 'completed', false]]);
+      .toEqual([['runner', 'failed', true], ['workflow-run', 'completed', true], ['runner', 'completed', false], ['runner', 'completed', false]]);
     expect(ended[2].metadata.tokens_used.input).toEqual(expect.any(String));
+    // The last one is refused for its step's ID alone
+    expect(errorsOf('event.schema.json', ended[3])?.[0]).toMatchObject({ instancePath: '/step', keyword: 'pattern' });
+    expect(errorsOf('event.schema.json', { ...ended[3], step: 'test' })).toBeNull();
     const claim = events.find((event) => event?.type === 'workflow_complete');
     expect(claim).toMatchObject({ source: 'runner', user: expect.any(String), message: expect.any(String), artifacts: expect.any(Array) });
   });
@@ -169,6 +172,12 @@ describe('the sample records', () => {
     const event = { event_id: 1, type: 'checkpoint', timestamp: '2030-05-07T03:00:00.000Z', run_id: 'acme-widgets-16-run-2030-05-07T03-00-00Z', metadata };
     expect(errorsOf('event.schema.json', { ...event, source: 'runner' })?.[0].instancePath).toContain(`/metadata/${field}`);
     // What a session puts there is its own
+    expect(errorsOf('event.schema.json', { ...event, source: 'workflow-run' })).toBeNull();
+  });
+
+  it.each(['Run tests', 'run_tests', '1-test', ''])('have a schema that holds a runner line to the form of a step ID: %j', (step) => {
+    const event = { event_id: 1, type: 'step_start', timestamp: '2030-05-07T03:00:00.000Z', run_id: 'acme-widgets-16-run-2030-05-07T03-00-00Z', step };
+    expect(errorsOf('event.schema.json', { ...event, source: 'runner' })?.[0].instancePath).toBe('/step');
     expect(errorsOf('event.schema.json', { ...event, source: 'workflow-run' })).toBeNull();
   });
 
