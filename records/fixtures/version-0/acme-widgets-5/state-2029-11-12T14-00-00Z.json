@@ -1,0 +1,102 @@
+{
+  "run_id": "acme-widgets-5-run-2029-11-12T14-00-00Z",
+  "plan_id": "acme-widgets-5",
+  "work_id": "5",
+  "workflow_id": "widgets-default",
+  "status": "paused",
+  "current_phase": "evaluate",
+  "current_step_id": "test",
+  "phases": {
+    "frame": {
+      "status": "completed",
+      "steps": {
+        "fetch-issue": {
+          "status": "completed",
+          "updated_at": "2029-11-12T14:01:00.000Z"
+        }
+      },
+      "retry_count": 0,
+      "completed_at": "2029-11-12T14:01:05.000Z"
+    },
+    "architect": {
+      "status": "skipped",
+      "enabled": false,
+      "steps": {},
+      "retry_count": 0
+    },
+    "build": {
+      "status": "completed",
+      "steps": {
+        "implement": {
+          "status": "completed",
+          "updated_at": "2029-11-12T14:20:00.000Z"
+        }
+      },
+      "retry_count": 0,
+      "completed_at": "2029-11-12T14:20:10.000Z"
+    },
+    "evaluate": {
+      "status": "in_progress",
+      "steps": {
+        "test": {
+          "status": "skipped",
+          "reason": "The user asked to skip the tests",
+          "updated_at": "2029-11-12T14:25:00.000Z"
+        }
+      },
+      "retry_count": 0
+    },
+    "release": {
+      "status": "skipped",
+      "enabled": false,
+      "steps": {},
+      "retry_count": 0
+    }
+  },
+  "steps_completed": [
+    "fetch-issue",
+    "implement"
+  ],
+  "artifacts": {
+    "branch_name": "feat/5"
+  },
+  "started_at": "2029-11-12T14:00:00.000Z",
+  "updated_at": "2029-11-12T14:26:00.000Z",
+  "pause_reason": "Completion guard: pending items",
+  "sessions": {
+    "current_session_id": "session-b",
+    "total_sessions": 2,
+    "session_history": [
+      {
+        "session_id": "session-a",
+        "started_at": "2029-11-12T14:00:00.000Z",
+        "ended_at": "2029-11-12T14:12:00.000Z",
+        "phases_completed": [
+          "frame"
+        ],
+        "environment": {
+          "hostname": "build-machine",
+          "platform": "linux",
+          "cwd": "/work/widgets",
+          "git_commit": "0000000"
+        },
+        "artifacts_loaded": [
+          "workflow-state"
+        ]
+      }
+    ]
+  },
+  "context_metadata": {
+    "last_artifact_reload": "2029-11-12T14:13:00.000Z",
+    "reload_count": 1,
+    "artifacts_in_context": [
+      {
+        "artifact_id": "workflow-state",
+        "loaded_at": "2029-11-12T14:13:00.000Z",
+        "load_trigger": "manual",
+        "source": ".fractary/faber/runs/acme-widgets-5/state-2029-11-12T14-00-00Z.json",
+        "size_bytes": 2048
+      }
+    ]
+  }
+}

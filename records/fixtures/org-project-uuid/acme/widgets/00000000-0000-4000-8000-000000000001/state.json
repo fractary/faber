@@ -1,0 +1,63 @@
+{
+  "run_id": "acme/widgets/00000000-0000-4000-8000-000000000001",
+  "work_id": "1",
+  "workflow_version": "2.1",
+  "status": "failed",
+  "current_phase": "build",
+  "last_event_id": 9,
+  "started_at": "2028-10-10T07:00:00.100Z",
+  "updated_at": "2028-10-10T07:15:00.000Z",
+  "completed_at": null,
+  "phases": {
+    "frame": {
+      "status": "completed",
+      "started_at": "2028-10-10T07:00:01.000Z",
+      "completed_at": "2028-10-10T07:02:00.000Z",
+      "steps": [
+        {
+          "name": "fetch-work",
+          "status": "completed",
+          "started_at": "2028-10-10T07:00:02.000Z",
+          "completed_at": "2028-10-10T07:01:59.000Z",
+          "duration_ms": 117000
+        }
+      ]
+    },
+    "architect": {
+      "status": "skipped",
+      "steps": []
+    },
+    "build": {
+      "status": "failed",
+      "started_at": "2028-10-10T07:02:01.000Z",
+      "steps": [
+        {
+          "name": "implement",
+          "status": "failed",
+          "started_at": "2028-10-10T07:02:02.000Z",
+          "completed_at": "2028-10-10T07:14:59.000Z",
+          "duration_ms": 777000
+        }
+      ]
+    },
+    "evaluate": {
+      "status": "pending",
+      "steps": [],
+      "retry_count": 0
+    },
+    "release": {
+      "status": "pending",
+      "steps": []
+    }
+  },
+  "artifacts": {
+    "branch_name": "feat/1"
+  },
+  "errors": [
+    {
+      "code": "STEP_FAILED",
+      "message": "The implement step did not finish",
+      "recoverable": true
+    }
+  ]
+}

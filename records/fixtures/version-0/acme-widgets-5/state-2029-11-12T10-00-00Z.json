@@ -1,0 +1,94 @@
+{
+  "run_id": "acme-widgets-5-run-2029-11-12T10-00-00Z",
+  "plan_id": "acme-widgets-5",
+  "work_id": "5",
+  "workflow_id": "widgets-default",
+  "status": "completed",
+  "current_phase": "evaluate",
+  "current_step_id": "evaluate:test",
+  "phases": {
+    "frame": {
+      "status": "completed",
+      "steps": {
+        "fetch-issue": {
+          "status": "completed",
+          "started_at": "2029-11-12T10:00:01.000Z",
+          "attempts": 1,
+          "result": "success",
+          "completed_at": "2029-11-12T10:00:02.000Z",
+          "duration_ms": 790
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2029-11-12T10:00:01.000Z",
+      "completed_at": "2029-11-12T10:00:02.000Z"
+    },
+    "architect": {
+      "status": "skipped",
+      "enabled": false,
+      "steps": {},
+      "retry_count": 0
+    },
+    "build": {
+      "status": "completed",
+      "steps": {
+        "implement": {
+          "status": "completed",
+          "started_at": "2029-11-12T10:00:03.000Z",
+          "attempts": 1,
+          "result": "success",
+          "completed_at": "2029-11-12T10:07:03.000Z",
+          "duration_ms": 420000,
+          "cost_usd": 0.9031,
+          "tokens_used": {
+            "input": 51000,
+            "output": 6400
+          }
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2029-11-12T10:00:03.000Z",
+      "completed_at": "2029-11-12T10:07:03.000Z"
+    },
+    "evaluate": {
+      "status": "completed",
+      "steps": {
+        "test": {
+          "status": "completed",
+          "started_at": "2029-11-12T10:07:04.000Z",
+          "attempts": 1,
+          "result": "success",
+          "completed_at": "2029-11-12T10:07:33.000Z",
+          "duration_ms": 29000
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2029-11-12T10:07:04.000Z",
+      "completed_at": "2029-11-12T10:07:33.000Z"
+    },
+    "release": {
+      "status": "skipped",
+      "enabled": false,
+      "steps": {
+        "create-pr": {
+          "status": "skipped"
+        }
+      },
+      "retry_count": 0
+    }
+  },
+  "steps_completed": [
+    "frame:fetch-issue",
+    "build:implement",
+    "evaluate:test"
+  ],
+  "artifacts": {},
+  "started_at": "2029-11-12T10:00:00.000Z",
+  "updated_at": "2029-11-12T10:07:34.000Z",
+  "completed_at": "2029-11-12T10:07:34.000Z",
+  "cost_usd": 0.9031,
+  "tokens_used": {
+    "input": 51000,
+    "output": 6400
+  }
+}

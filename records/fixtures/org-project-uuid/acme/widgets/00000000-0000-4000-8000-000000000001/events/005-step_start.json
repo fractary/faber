@@ -1,0 +1,9 @@
+{
+  "event_id": 5,
+  "type": "step_start",
+  "timestamp": "2028-10-10T07:02:02.000Z",
+  "run_id": "acme/widgets/00000000-0000-4000-8000-000000000001",
+  "phase": "build",
+  "step": "implement",
+  "status": "started"
+}

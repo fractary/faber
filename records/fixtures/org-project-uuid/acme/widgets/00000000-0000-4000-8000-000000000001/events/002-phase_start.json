@@ -1,0 +1,10 @@
+{
+  "event_id": 2,
+  "type": "phase_start",
+  "timestamp": "2028-10-10T07:00:01.000Z",
+  "run_id": "acme/widgets/00000000-0000-4000-8000-000000000001",
+  "phase": "frame",
+  "status": "started",
+  "user": "dev",
+  "source": "mcp-gateway"
+}

@@ -1,0 +1,65 @@
+{
+  "run_id": "acme-widgets-3-run-2029-06-06T15-00-00Z",
+  "workflow_id": "widgets-default",
+  "workflow_name": "Widgets default",
+  "status": "in_progress",
+  "current_phase": "build",
+  "current_step": "implement",
+  "current_step_id": "implement",
+  "phases": [
+    {
+      "name": "frame",
+      "status": "completed",
+      "enabled": true
+    },
+    {
+      "name": "architect",
+      "status": "skipped",
+      "enabled": false
+    },
+    {
+      "name": "build",
+      "status": "in_progress",
+      "enabled": true,
+      "current_step_id": "implement"
+    },
+    {
+      "name": "evaluate",
+      "status": "pending",
+      "enabled": true
+    },
+    {
+      "name": "release",
+      "status": "pending",
+      "enabled": true,
+      "autonomy_gate": "before"
+    }
+  ],
+  "steps": [
+    {
+      "step_id": "fetch-issue",
+      "phase": "frame",
+      "status": "success",
+      "message": "Fetched work item 3",
+      "event_id": 4,
+      "completed_at": "2029-06-06T15:01:00Z"
+    }
+  ],
+  "last_event_id": 6,
+  "work_id": "3",
+  "work_items": [
+    {
+      "work_id": "3",
+      "target": "issue-3",
+      "title": "Filter widgets by colour"
+    }
+  ],
+  "branch": "feat/3",
+  "sessions": {
+    "current_session_id": "session-b",
+    "total_sessions": 1,
+    "session_history": []
+  },
+  "started_at": "2029-06-06T15:00:00Z",
+  "updated_at": "2029-06-06T15:02:00Z"
+}

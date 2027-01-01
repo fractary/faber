@@ -1,0 +1,149 @@
+{
+  "id": "acme-widgets-7",
+  "created": "2030-03-04T09:00:00.000Z",
+  "created_by": "cli",
+  "cli_version": "1.6.6",
+  "metadata": {
+    "org": "acme",
+    "project": "widgets",
+    "subproject": "issue-7",
+    "year": "2030",
+    "month": "03",
+    "day": "04",
+    "hour": "09",
+    "minute": "00",
+    "second": "00"
+  },
+  "source": {
+    "input": "--work-id 7",
+    "work_id": "7",
+    "planning_mode": "work_id",
+    "target_match": null,
+    "expanded_from": null
+  },
+  "workflow": {
+    "id": "widgets-default",
+    "resolved_at": "2030-03-04T09:00:00.000Z",
+    "inheritance_chain": [
+      "widgets-default"
+    ],
+    "phases": {
+      "frame": {
+        "enabled": true,
+        "steps": [
+          {
+            "id": "fetch-issue",
+            "name": "Fetch the work item",
+            "prompt": "!gh issue view 7 --json title,body > /dev/null"
+          }
+        ]
+      },
+      "architect": {
+        "enabled": true,
+        "steps": [
+          {
+            "id": "write-spec",
+            "name": "Write the spec",
+            "prompt": "Write a short spec for work item {work_id} under specs/."
+          }
+        ]
+      },
+      "build": {
+        "enabled": true,
+        "steps": [
+          {
+            "id": "implement",
+            "name": "Implement the spec",
+            "prompt": "Implement the spec for work item {work_id}."
+          },
+          {
+            "id": "commit",
+            "name": "Commit the work",
+            "prompt": "!git add -A && git commit -q -m 'Add the export button'"
+          }
+        ]
+      },
+      "evaluate": {
+        "enabled": true,
+        "max_retries": 2,
+        "steps": [
+          {
+            "id": "test",
+            "name": "Run the tests",
+            "prompt": "!npm test",
+            "result_handling": {
+              "on_failure": "/fractary-faber-workflow-debug"
+            }
+          },
+          {
+            "id": "review",
+            "name": "Review the change",
+            "prompt": "Review the change against its spec. Change no files.",
+            "role": "validator"
+          }
+        ]
+      },
+      "release": {
+        "enabled": true,
+        "steps": [
+          {
+            "id": "create-pr",
+            "name": "Create the pull request",
+            "prompt": "Create a pull request for the branch."
+          }
+        ]
+      }
+    },
+    "autonomy": {
+      "level": "guarded",
+      "require_approval_for": [
+        "create-pr"
+      ]
+    },
+    "defaults": {
+      "model": "claude-sonnet-5",
+      "harness": "claude-code",
+      "permission_mode": "acceptEdits"
+    },
+    "phase_defaults": {
+      "evaluate": {
+        "permission_mode": "plan"
+      }
+    },
+    "result_handling": {
+      "on_success": "continue",
+      "on_warning": "continue",
+      "on_failure": "stop"
+    }
+  },
+  "autonomy": "guarded",
+  "phases_to_run": null,
+  "step_to_run": null,
+  "additional_instructions": null,
+  "items": [
+    {
+      "target": "issue-7",
+      "work_id": "7",
+      "planning_mode": "work_id",
+      "issue": {
+        "number": 7,
+        "title": "Add an export button",
+        "url": "https://github.com/acme/widgets/issues/7"
+      },
+      "target_context": null,
+      "branch": {
+        "name": "feature/7",
+        "status": "new"
+      },
+      "worktree": null
+    }
+  ],
+  "execution": {
+    "mode": "sequential",
+    "max_concurrent": 1,
+    "status": "pending",
+    "started_at": null,
+    "completed_at": null,
+    "results": []
+  }
+}

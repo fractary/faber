@@ -1,0 +1,152 @@
+{
+  "record_version": 1,
+  "writer": {
+    "name": "runner",
+    "version": "2.5.6"
+  },
+  "run_id": "acme-widgets-7-run-2030-03-04T12-00-00Z",
+  "plan_id": "acme-widgets-7",
+  "work_id": "7",
+  "workflow_id": "widgets-default",
+  "status": "failed",
+  "current_phase": "evaluate",
+  "current_step_id": "evaluate:test",
+  "phases": {
+    "frame": {
+      "status": "completed",
+      "steps": {
+        "fetch-issue": {
+          "status": "completed",
+          "started_at": "2030-03-04T12:00:01.000Z",
+          "attempts": 1,
+          "result": "success",
+          "completed_at": "2030-03-04T12:00:02.000Z",
+          "duration_ms": 840
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-04T12:00:01.000Z",
+      "completed_at": "2030-03-04T12:00:02.000Z"
+    },
+    "architect": {
+      "status": "completed",
+      "steps": {
+        "write-spec": {
+          "status": "completed",
+          "started_at": "2030-03-04T12:00:03.000Z",
+          "attempts": 1,
+          "result": "success",
+          "completed_at": "2030-03-04T12:03:03.000Z",
+          "duration_ms": 180000,
+          "cost_usd": 0.4125,
+          "tokens_used": {
+            "input": 21000,
+            "output": 3200
+          }
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-04T12:00:03.000Z",
+      "completed_at": "2030-03-04T12:03:03.000Z"
+    },
+    "build": {
+      "status": "completed",
+      "steps": {
+        "implement": {
+          "status": "completed",
+          "started_at": "2030-03-04T12:03:04.000Z",
+          "attempts": 1,
+          "result": "warning",
+          "completed_at": "2030-03-04T12:14:04.000Z",
+          "reason": "no_response_block",
+          "duration_ms": 660000,
+          "cost_usd": 1.8302,
+          "tokens_used": {
+            "input": 96000,
+            "output": 11800
+          }
+        },
+        "commit": {
+          "status": "completed",
+          "started_at": "2030-03-04T12:14:05.000Z",
+          "attempts": 1,
+          "result": "success",
+          "completed_at": "2030-03-04T12:14:06.000Z",
+          "duration_ms": 610
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-04T12:03:04.000Z",
+      "completed_at": "2030-03-04T12:14:06.000Z"
+    },
+    "evaluate": {
+      "status": "failed",
+      "steps": {
+        "test": {
+          "status": "failed",
+          "started_at": "2030-03-04T12:18:30.000Z",
+          "attempts": 2,
+          "result": "failure",
+          "completed_at": "2030-03-04T12:19:11.000Z",
+          "duration_ms": 41000,
+          "error": "Command exited with code 1"
+        },
+        "review": {
+          "status": "pending"
+        }
+      },
+      "retry_count": 1,
+      "started_at": "2030-03-04T12:14:07.000Z",
+      "error": "Command exited with code 1"
+    },
+    "release": {
+      "status": "pending",
+      "steps": {
+        "create-pr": {
+          "status": "pending"
+        }
+      },
+      "retry_count": 0
+    }
+  },
+  "steps_completed": [
+    "frame:fetch-issue",
+    "architect:write-spec",
+    "build:implement",
+    "build:commit"
+  ],
+  "artifacts": {},
+  "started_at": "2030-03-04T12:00:00.000Z",
+  "updated_at": "2030-03-04T12:22:41.000Z",
+  "error": "Step evaluate:test failed after 2 attempts: Command exited with code 1 (the on_failure handler's recovery plan is goto_step)",
+  "failure_recoveries": [
+    {
+      "step": "evaluate:test",
+      "attempt": 1,
+      "handler": "/fractary-faber-workflow-debug",
+      "handler_status": "success",
+      "handler_cost_usd": 0.2206,
+      "handler_tokens_used": {
+        "input": 15400,
+        "output": 1300
+      },
+      "action": "retry",
+      "reason": "the on_failure handler asked for a retry, retry 1 of 2",
+      "timestamp": "2030-03-04T12:18:29.000Z"
+    },
+    {
+      "step": "evaluate:test",
+      "attempt": 2,
+      "handler": "/fractary-faber-workflow-debug",
+      "handler_status": "success",
+      "action": "stop",
+      "reason": "the on_failure handler's recovery plan is goto_step",
+      "timestamp": "2030-03-04T12:22:40.000Z"
+    }
+  ],
+  "cost_usd": 2.4633,
+  "tokens_used": {
+    "input": 132400,
+    "output": 16300
+  }
+}

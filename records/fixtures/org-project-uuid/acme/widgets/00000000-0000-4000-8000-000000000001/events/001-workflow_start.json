@@ -1,0 +1,14 @@
+{
+  "event_id": 1,
+  "type": "workflow_start",
+  "timestamp": "2028-10-10T07:00:00.100Z",
+  "run_id": "acme/widgets/00000000-0000-4000-8000-000000000001",
+  "status": "started",
+  "user": "dev",
+  "source": "mcp-gateway",
+  "message": "Starting work item 1",
+  "metadata": {
+    "work_id": "1",
+    "workflow_id": "default"
+  }
+}

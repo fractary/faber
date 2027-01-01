@@ -1,0 +1,110 @@
+{
+  "run_id": "acme-widgets-5-run-2029-11-12T09-00-00Z",
+  "plan_id": "acme-widgets-5",
+  "work_id": "5",
+  "workflow_id": "widgets-default",
+  "status": "failed",
+  "current_phase": "evaluate",
+  "current_step_id": "evaluate:test",
+  "phases": {
+    "frame": {
+      "status": "completed",
+      "steps": {
+        "fetch-issue": {
+          "status": "completed",
+          "started_at": "2029-11-12T09:00:01.000Z",
+          "attempts": 1,
+          "result": "success",
+          "completed_at": "2029-11-12T09:00:02.000Z",
+          "duration_ms": 790
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2029-11-12T09:00:01.000Z",
+      "completed_at": "2029-11-12T09:00:02.000Z"
+    },
+    "architect": {
+      "status": "skipped",
+      "enabled": false,
+      "steps": {},
+      "retry_count": 0
+    },
+    "build": {
+      "status": "completed",
+      "steps": {
+        "implement": {
+          "status": "completed",
+          "started_at": "2029-11-12T09:00:03.000Z",
+          "attempts": 1,
+          "result": "success",
+          "completed_at": "2029-11-12T09:07:03.000Z",
+          "duration_ms": 420000,
+          "cost_usd": 0.9031,
+          "tokens_used": {
+            "input": 51000,
+            "output": 6400
+          }
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2029-11-12T09:00:03.000Z",
+      "completed_at": "2029-11-12T09:07:03.000Z"
+    },
+    "evaluate": {
+      "status": "failed",
+      "steps": {
+        "test": {
+          "status": "failed",
+          "started_at": "2029-11-12T09:07:40.000Z",
+          "attempts": 2,
+          "result": "failure",
+          "completed_at": "2029-11-12T09:08:10.000Z",
+          "duration_ms": 30000,
+          "error": "2 of 14 tests failed\n  sorts by name: expected \"bolt\", got \"nut\"\n"
+        }
+      },
+      "retry_count": 1,
+      "started_at": "2029-11-12T09:07:04.000Z",
+      "error": "2 of 14 tests failed\n  sorts by name: expected \"bolt\", got \"nut\"\n"
+    },
+    "release": {
+      "status": "skipped",
+      "enabled": false,
+      "steps": {
+        "create-pr": {
+          "status": "skipped"
+        }
+      },
+      "retry_count": 0
+    }
+  },
+  "steps_completed": [
+    "frame:fetch-issue",
+    "build:implement"
+  ],
+  "artifacts": {},
+  "started_at": "2029-11-12T09:00:00.000Z",
+  "updated_at": "2029-11-12T09:08:11.000Z",
+  "error": "Step evaluate:test failed after 2 attempts: 2 of 14 tests failed\n  sorts by name: expected \"bolt\", got \"nut\"\n (on_failure is retry, but no retries left (max_retries 1))",
+  "failure_recoveries": [
+    {
+      "step": "evaluate:test",
+      "attempt": 1,
+      "action": "retry",
+      "reason": "on_failure is retry, retry 1 of 1",
+      "timestamp": "2029-11-12T09:07:39.000Z"
+    },
+    {
+      "step": "evaluate:test",
+      "attempt": 2,
+      "action": "stop",
+      "reason": "on_failure is retry, but no retries left (max_retries 1)",
+      "timestamp": "2029-11-12T09:08:10.000Z"
+    }
+  ],
+  "cost_usd": 0.9031,
+  "tokens_used": {
+    "input": 51000,
+    "output": 6400
+  }
+}

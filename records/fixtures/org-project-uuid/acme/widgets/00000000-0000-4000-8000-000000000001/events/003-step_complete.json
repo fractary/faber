@@ -1,0 +1,12 @@
+{
+  "event_id": 3,
+  "type": "step_complete",
+  "timestamp": "2028-10-10T07:01:59.000Z",
+  "run_id": "acme/widgets/00000000-0000-4000-8000-000000000001",
+  "phase": "frame",
+  "step": "fetch-work",
+  "status": "completed",
+  "user": "dev",
+  "source": "workflow-run",
+  "duration_ms": 117000
+}
