@@ -6,6 +6,10 @@ on:
     paths:
       - 'cli/**'
       - 'sdk/js/**'
+      # The CLI's tests read these
+      - 'records/**'
+      - 'evals/fixtures/**'
+      - 'plugins/faber/config/state.example.json'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/ci-cli.yml'
@@ -13,6 +17,10 @@ on:
     paths:
       - 'cli/**'
       - 'sdk/js/**'
+      # The CLI's tests read these
+      - 'records/**'
+      - 'evals/fixtures/**'
+      - 'plugins/faber/config/state.example.json'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/ci-cli.yml'

@@ -5,10 +5,20 @@ on:
     branches: [main, develop]
     paths:
       - 'sdk/js/**'
+      # The SDK's tests compare these with the code
+      - 'records/**'
+      - 'mcp/server/src/types.ts'
+      - 'plugins/faber/schemas/event.schema.json'
+      - 'plugins/faber/config/state.schema.json'
       - '.github/workflows/ci-js.yml'
   pull_request:
     paths:
       - 'sdk/js/**'
+      # The SDK's tests compare these with the code
+      - 'records/**'
+      - 'mcp/server/src/types.ts'
+      - 'plugins/faber/schemas/event.schema.json'
+      - 'plugins/faber/config/state.schema.json'
       - '.github/workflows/ci-js.yml'
 
 jobs:
