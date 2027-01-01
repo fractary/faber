@@ -21,6 +21,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 // ESM-compatible require() for resolving npm package mains
 const _require = createRequire(import.meta.url);
+import { STEP_ID_FORM, isStepId } from '../paths.js';
+import { WORKFLOW_ID_FORM, workflowIdForEvent } from '../state/run-events.js';
 import type { StepExecutorConfig, PermissionMode } from '../executors/types.js';
 
 // ============================================================================
@@ -387,6 +389,14 @@ export class DuplicateStepIdError extends Error {
   }
 }
 
+/** Names the place of each step and not its ID, which can be any text: a message can reach a file */
+export class InvalidStepIdError extends Error {
+  constructor(public places: string[]) {
+    super(`Invalid step IDs found: ${places.join(', ')}. ${STEP_ID_FORM}`);
+    this.name = 'InvalidStepIdError';
+  }
+}
+
 export class InvalidWorkflowError extends Error {
   constructor(
     public workflowId: string,
@@ -725,6 +735,13 @@ export class WorkflowResolver {
 
     // Merge phases for the entire chain
     const phases = this.mergePhasesForChain(chain, skipSteps);
+
+    // Validate the form of the IDs: a run writes them into its committed record.
+    // This comes first, because the error about duplicates quotes them
+    if (childWorkflow.id != null && workflowIdForEvent(childWorkflow.id) === null) {
+      throw new InvalidWorkflowError(workflowId, `its "id" is not in the form of a workflow ID. ${WORKFLOW_ID_FORM}`);
+    }
+    this.validateStepIdForm(phases);
 
     // Validate unique step IDs across all phases
     this.validateUniqueStepIds(phases);
@@ -1244,6 +1261,33 @@ export class WorkflowResolver {
 
     const skipSet = new Set(skipSteps);
     return steps.filter((step) => !skipSet.has(step.id));
+  }
+
+  /**
+   * Validate that every step ID is in the form of STEP_ID_PATTERN. A step is named by
+   * its place in the workflow file that defines it, where its ID has to change.
+   */
+  private validateStepIdForm(phases: ResolvedWorkflow['phases']): void {
+    const places: string[] = [];
+
+    for (const phaseName of Object.keys(phases) as Array<keyof ResolvedWorkflow['phases']>) {
+      for (const { id, source = '', position = 'step' } of phases[phaseName].steps) {
+        if (isStepId(id)) continue;
+        // The source is a reference from a workflow file, so it is named only when it is an ID
+        const workflow = workflowIdForEvent(source);
+        const where = `${phaseName}.${position}s${workflow ? ` in workflow ${workflow}` : ''}`;
+        const defined = this.workflowCache.get(source)?.phases?.[phaseName]?.[`${position}s`] ?? [];
+        // Two steps of one list can have the same ID: each gets its own place
+        const place = defined
+          .flatMap((step, i) => (step.id === id ? [`step ${i + 1} of ${where}`] : []))
+          .find((candidate) => !places.includes(candidate));
+        places.push(place ?? `a step of ${where}`);
+      }
+    }
+
+    if (places.length > 0) {
+      throw new InvalidStepIdError(places);
+    }
   }
 
   /**

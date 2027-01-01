@@ -8,7 +8,7 @@ Plugin runs (`/fractary-faber-workflow-run`) ignore the runtime fields: model, h
 
 | Field | Type | What it does in a CLI run |
 |---|---|---|
-| `id` | string | Identifies the step: in run state, `--step`, `--approve` and `autonomy.require_approval_for`. Unique across the merged workflow. |
+| `id` | string | Identifies the step: in run state, `--step`, `--approve` and `autonomy.require_approval_for`. Unique across the merged workflow. It starts with a lower-case letter and holds only lower-case letters, digits and hyphens, such as `run-tests`. `workflow-plan` and `workflow-execute` refuse any other. |
 | `name` | string | Shown in progress output. |
 | `prompt` | string | What the step does: a slash command, an instruction, or a shell command prefixed with `!` (no space). `{work_id}`, `{run_id}`, `{phase}` and `{step_id}` are filled in. |
 | `role` | `maker` \| `validator` | A `validator` without a valid FABER response block fails; any other step is recorded as a warning. Default `maker`. |

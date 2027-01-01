@@ -35,6 +35,7 @@ export type {
   RunRetryReason,
   RunStepDecidedBy,
 } from './run-events.js';
+export { WORKFLOW_ID_FORM, workflowIdForEvent } from './run-events.js';
 export { RunDetail } from './run-detail.js';
 export type { RunDetailOptions } from './run-detail.js';
 export type { SessionContext, LoadSessionOptions, SaveSessionOptions } from './session.js';

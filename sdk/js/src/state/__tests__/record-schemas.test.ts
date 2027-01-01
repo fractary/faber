@@ -10,7 +10,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
-import { PLAN_ID_PATTERN, parseRunId } from '../../paths.js';
+import { PLAN_ID_PATTERN, STEP_ID_PATTERN, parseRunId } from '../../paths.js';
 
 // ESM-compatible __dirname (this package is "type": "module").
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -152,6 +152,15 @@ describe('the event schema', () => {
     const { if: runner, then: rules } = readJson('records/schemas/event.schema.json');
     expect(runner.properties.source.const).toBe('runner');
     expect(rules.properties.run_id.pattern).toBe(readJson('records/schemas/state.schema.json').properties.run_id.pattern);
+  });
+
+  it('holds a runner line to the form of a step ID that the SDK and the workflow schema ask for', () => {
+    const { then: rules } = readJson('records/schemas/event.schema.json');
+    expect(rules.properties.step.pattern).toBe(STEP_ID_PATTERN.source);
+    const { definitions } = readJson('plugins/faber/config/workflow.schema.json');
+    const patterns = Object.values<{ properties?: { id?: { pattern: string }; prompt?: object } }>(definitions)
+      .flatMap(({ properties }) => (properties?.prompt && properties.id ? [properties.id.pattern] : []));
+    expect(patterns).toEqual([STEP_ID_PATTERN.source]);
   });
 
   it('lists every type of event the runner writes', () => {

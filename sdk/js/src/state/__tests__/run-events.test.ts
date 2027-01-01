@@ -207,7 +207,10 @@ describe('the event log of a RunStateStore', () => {
     ['../../default', null],
     ['a'.repeat(300), null],
   ])('names a workflow only by what is shaped like an ID: %j', (workflowId, written) => {
-    const store = RunStateStore.create(planDir, { planId: 'acme-widgets-7', workflowId, phases: {} });
+    // A new run refuses the IDs that give null. A run from before that check has them in its state file
+    const created = RunStateStore.create(planDir, { planId: 'acme-widgets-7', phases: {} });
+    fs.writeFileSync(created.statePath, JSON.stringify({ ...created.state, workflow_id: workflowId }));
+    const store = RunStateStore.load(planDir, created.runId);
     store.begin();
     expect(events(store)[0].metadata?.workflow_id).toBe(written);
     expect(store.state.workflow_id).toBe(workflowId);

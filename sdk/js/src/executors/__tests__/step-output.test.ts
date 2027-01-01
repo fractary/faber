@@ -358,8 +358,9 @@ describe('step output', () => {
     });
 
     it('makes a step ID safe for a path', async () => {
+      // A new run refuses such an ID, but a run from before that check can have one
+      const runState = RunStateStore.load(planDir, newRun().runId);
       workflow.phases.build.steps = [{ id: '../../up', name: 'Up', prompt: '!echo hi' }];
-      const runState = newRun();
       await run(new ClaudeAgentExecutor(), runState);
       expect(read(runState, 'build..._.._up.1', 'output.txt')).toBe('hi');
     });
