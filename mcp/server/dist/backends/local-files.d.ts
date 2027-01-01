@@ -1,9 +1,7 @@
 /**
  * Local Files Backend for FABER Event Gateway
  *
- * Stores what a session reports as notes: one JSON file each, in the run's local
- * detail, which git never carries. Reads the events that older sessions, and the
- * plugin's scripts, left in the run's events directory.
+ * Stores events as individual JSON files in the run's events directory.
  * Uses atomic file operations for concurrent access safety.
  */
 import { ConsolidateResult, EmitEventResult, FaberEvent, GetRunResult, ListRunsResult } from "../types.js";
@@ -23,7 +21,7 @@ export declare class LocalFilesBackend {
      */
     private getRunDir;
     /**
-     * Get the events directory for a run. It is only read
+     * Get the events directory for a run
      */
     private getEventsDir;
     /**
@@ -35,28 +33,22 @@ export declare class LocalFilesBackend {
      */
     private sleep;
     /**
-     * Get the number of the next note atomically using atomic rename pattern
+     * Get next event ID atomically using atomic rename pattern
      *
      * This approach is more reliable than file locking:
      * 1. Read current ID
      * 2. Write new ID to temp file with random suffix
      * 3. Atomically rename temp file to target
      * 4. If rename fails due to race, retry with exponential backoff
-     *
-     * A number that a note in the folder has is not given again.
      */
-    private getNextNoteId;
+    private getNextEventId;
     /**
-     * Make the folder of a run's notes, in its local detail, and confirm that git
-     * ignores what is written there. Like the runner's detail (run-detail.ts of the
-     * SDK), a note can hold anything, and a commit step may stage everything.
-     * @returns The real path of the folder
-     * @throws Error if git does not confirm it. What was made for the note is then gone
+     * Update state.json atomically - CRITICAL operation
+     * Throws on failure to ensure state consistency
      */
-    private openNotesDir;
+    private updateState;
     /**
-     * Keep what a session reports as a note of the run. It is in the session's words,
-     * so it is no fact, decides no status, and is not written where git could carry it
+     * Emit a workflow event
      */
     emitEvent(eventData: Partial<FaberEvent>): Promise<EmitEventResult>;
     /**

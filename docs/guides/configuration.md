@@ -134,7 +134,7 @@ faber:
 
 #### Archive of run detail
 
-A run's transcripts, command output and notes stay on the machine, in a `detail/` folder that git ignores. `runs.detail_archive` names an entry under `file.handlers`, and `workflow-execute` then sends the detail there each time a run stops. It has no default: without it, nothing leaves the machine. A storage that is configured for logs is not used instead.
+A run's transcripts and command output stay on the machine, in a `detail/` folder that git ignores. `runs.detail_archive` names an entry under `file.handlers`, and `workflow-execute` then sends the detail there each time a run stops. It has no default: without it, nothing leaves the machine. A storage that is configured for logs is not used instead.
 
 ```yaml
 faber:

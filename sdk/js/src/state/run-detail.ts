@@ -10,7 +10,6 @@
  *     .gitignore
  *     .archive.json                     (what storage has, see run-detail-archive.ts)
  *     steps/{phase}.{step_id}.{attempt}/
- *     notes/                            (written by the Event Gateway, mcp/server)
  *
  * A commit step may stage everything, so a file is written only when git says
  * that its path is ignored.

@@ -13,7 +13,7 @@ A unified MCP (Model Context Protocol) server that provides complete FABER workf
 - **workflow_cleanup**: Clean up old completed/failed workflow state files
 
 ### Event Logging (4 Tools)
-- **event_emit**: Keep a session's notes of a run, with metadata, artifacts, and error details, in the run's local detail
+- **event_emit**: Log workflow events with rich metadata, artifacts, and error tracking
 - **run_get**: Retrieve run details and current state
 - **run_list**: Query and list workflow runs with filtering
 - **events_consolidate**: Export events to JSONL format for archival or analysis
@@ -223,11 +223,7 @@ Clean up old completed/failed workflow state files.
 
 #### fractary_faber_event_emit
 
-Keep a note of something that happened in a FABER run: a decision, a commit, a test run. The note is a file in the run's local detail, `{runs_dir}/{run_id}/detail/notes/{NNN}-{type}.json`, where `NNN` counts the run's notes. The result has the same fields as before, and `event_path` is the note's path.
-
-A note is what a session says, so it decides nothing: the tool changes no `state.json`, and the runner's own event log (`events.jsonl`) does not have it. Files in the run's `events/` folder, where the tool wrote before, are still read by `fractary_faber_run_get`, `fractary_faber_events_consolidate` and the `faber://runs/{run_id}/events` resource. Notes are not in what these return.
-
-The tool writes only when git confirms that the file is ignored. It adds a `detail/.gitignore` for that when there is none. Outside a git repository, or without git, it returns an error and writes nothing.
+Emit a workflow event to a FABER run.
 
 **Parameters:**
 | Name | Type | Required | Description |
@@ -440,7 +436,7 @@ If you're migrating from `@fractary/faber-event-gateway`, note the following cha
 
 ### Behavior Changes
 
-- All existing event tools retain the same functionality, except that `fractary_faber_event_emit` writes notes to the run's local detail instead of `events/`, and no longer updates `state.json`
+- All existing event tools retain the same functionality
 - 6 new workflow orchestration tools added
 - Resource URIs unchanged: `faber://runs/*`
 

@@ -15,9 +15,7 @@ export function createEventTools(backend) {
         // Tool 1: fractary_faber_event_emit (migrated from emit_event)
         {
             name: 'fractary_faber_event_emit',
-            description: "Keep a note of something that happened in a FABER run, such as a decision, a commit or a test run. " +
-                "The note goes to the run's local detail (detail/notes/), which git ignores. " +
-                "It changes no state and decides no status: the runner records the run itself",
+            description: 'Emit a workflow event to a FABER run',
             inputSchema: {
                 type: 'object',
                 properties: {

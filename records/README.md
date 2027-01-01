@@ -22,7 +22,7 @@ Most text in a record comes from outside: work item titles, prompts, messages. T
 
 The runner writes one line to `{run_suffix}/events.jsonl`, beside the state file, at every transition of a run: the run, a phase or a step attempt starts or ends, a step runs again, an approval is asked for or given, and a warning. Each stop of the run ends with a line that says what of its detail was archived ([Detail](#detail)). It writes the line after it has saved the state. The writer is `sdk/js/src/state/run-events.ts`.
 
-- **Only a line with `source: "runner"` counts as a fact,** and only when it matches the schema. Older agent sessions, and the plugin's scripts, have files of their own in `{run_suffix}/events/`. Their IDs count separately. What a session reports through the Event Gateway is a note in the run's [detail](#detail).
+- **Only a line with `source: "runner"` counts as a fact,** and only when it matches the schema. An agent session writes files of its own in `{run_suffix}/events/`. Their IDs count separately.
 - **No content, but names and facts.** The names of phases, steps, handlers and the workflow are the workflow's own, as in the state file. A step's ID starts with a lower-case letter and holds only lower-case letters, digits and hyphens: the CLI plans no workflow with another, and the runner starts no run with one. A run from before that check can have one (see below). The facts of a run and its steps are tokens of a fixed form ([Facts](#facts)). Everything else in a line is written by code: IDs, times, statuses, numbers, and codes and sentences from fixed lists. It leaves out `message` and `artifacts`, has `user` on `approval_granted` only, and an `error` never quotes the step. The state file may keep a failed step's own `message`; an event does not.
 - **`workflow_id`** is `null` when the workflow's ID is not in the form `widgets-default` or `plugin@marketplace:widgets-default`. The runner starts no run with such an ID, but resumes one from before this was checked. That run's state file has the ID as it is. `workflow_id` is also `null` when the run names no workflow.
 - **Only real numbers.** A cost, a token count, a duration or an exit code that a provider did not report as a number is absent, in the state file too. So is a token count with only one of its two sides. A total counts only what was reported, so it can be too low.
@@ -115,8 +115,9 @@ What a run's steps printed and said is not in the record. It can hold anything, 
 | `steps/{phase}.{step-id}.{attempt}/handler-transcript.jsonl` | The session of the `on_failure` handler that ran after the attempt failed |
 | `steps/{phase}.{step-id}.{attempt}/output.txt` | All that a shell step printed. It has no transcript |
 | `errors.json`, `error.txt`, `step-context.json`, `handler-error.txt` in the same folder | What is known of a failure |
-| `notes/{NNN}-{type}.json` | A note that a session left with the Event Gateway's tool `fractary_faber_event_emit`. It has the form of an event, and its number counts the notes only. It is in the session's words: no fact, and it never decides a status |
 | `.archive.json` | What is in storage: size and SHA-256 of each file. It stays on the machine, like `.gitignore` |
+
+Step notes, which the spec places in `detail/notes/`, are not written yet: the Event Gateway's tool `fractary_faber_event_emit` still writes a session's events to `{run_suffix}/events/`. Whatever a `detail/` folder holds is archived with the rest.
 
 In a folder's name, each character of the step's ID that is not a letter, a digit, `_`, `.` or `-` is `_`. Only an ID from before IDs were checked has one.
 

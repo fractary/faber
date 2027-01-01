@@ -82,9 +82,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **The Event Gateway's event tool writes notes**: `fractary_faber_event_emit` keeps its input and the shape of its result, and now writes to the run's local detail, `detail/notes/{NNN}-{type}.json`, instead of `events/`. Notes have numbers of their own
-  - It no longer updates `state.json`: a note decides no status. It writes only when git confirms that the note is ignored, and returns an error otherwise, for example outside a git repository
-  - Files in `events/` are still read by `fractary_faber_run_get`, the events resource and the consolidation, which do not return notes. The plugin's scripts still write there
 - **Model Re-tier (Claude Opus 5 / Sonnet 5)**: Agents now pick models by task complexity
   - Agent templates: architect, engineer, and engineer-validator → `claude-opus-5`. Architect-validator, configurator, debugger, and project-auditor → `claude-sonnet-5`. Inspector stays on `claude-haiku-4-5`
   - Template model enums and the SDK `ModelName` type now accept `claude-sonnet-5` and `claude-opus-5`. `claude-sonnet-4-6` and `claude-opus-4-8` are kept for back-compat; `claude-opus-4-6` is dropped
