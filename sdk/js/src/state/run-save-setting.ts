@@ -35,14 +35,18 @@ function unreadable(): RunSaveSetting {
 
 /**
  * The project's config: the one of the plan's own root, or, when a linked worktree has none
- * because git does not track it, the one of the main checkout.
+ * because git does not track it, the one of the same project in the main checkout. No other
+ * folder's config counts, such as that of the repository's root for a project in a subfolder:
+ * a run there says the same in the main checkout, and nothing is pushed that its own config
+ * does not ask for.
  * @throws Error when git does not say where that is
  */
 function configFile(projectRoot: string): string | undefined {
   const inRoot = (root: string): string => path.join(root, '.fractary', 'config.yaml');
   // A link to a config that is gone is not the same as no config
   if (statusOf(inRoot(projectRoot))) return inRoot(projectRoot);
-  return mainCheckoutRoots(projectRoot).map(inRoot).find((file) => statusOf(file));
+  // The first is this project's own root there
+  return mainCheckoutRoots(projectRoot).slice(0, 1).map(inRoot).find((file) => statusOf(file));
 }
 
 /** A section of the config, empty when it is absent. @throws Error when it is something else */

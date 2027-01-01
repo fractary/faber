@@ -21,7 +21,8 @@
  * more: the executor stops the run.
  */
 
-import { spawn, spawnSync } from 'child_process';
+import { spawn } from 'child_process';
+import type { ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -43,6 +44,10 @@ export const PUSH_TIMEOUT_MS = 120_000;
 const ASK_TIMEOUT_MS = 30_000;
 /** Longest that is waited for the rest of an answer once git has exited: another process can hold it open */
 const DRAIN_MS = 1_000;
+/** How long a call that is over its limit has to end by itself, which lets git remove its lock files */
+const STOP_GRACE_MS = 2_000;
+/** How long one process can keep others from the liveness file. It needs a few milliseconds, unless it was killed */
+const LOCK_LIMIT_MS = 5_000;
 /** Longest that a timer can wait */
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 /** Largest summary file that is saved */
@@ -86,12 +91,14 @@ export type RunNotStartedReason =
   | 'record_changed'
   /** This copy of the record was refused before: another runner continued the run */
   | 'copy_refused'
-  /** The run's newest save here holds events that this copy of the record lacks */
+  /** The record here is older than the run's newest save here */
   | 'copy_behind'
+  /** The record here and the run's newest save here went on in different ways */
+  | 'copy_differs'
   /** The code host has a save of the run that this repository's save does not continue */
   | 'remote_ahead';
 
-/** Another runner has the run, so it was not started. No step ran, and its record is as it was */
+/** The run has a runner, or a newer record than this one, so it was not started. No step ran, and its record is as it was */
 export class RunNotStartedError extends Error {
   constructor(runId: string, readonly reason: RunNotStartedReason, why: string) {
     super(`Run ${runId} was not started, and its record here is unchanged: ${why}`);
@@ -101,7 +108,7 @@ export class RunNotStartedError extends Error {
 
 /** The error for a copy of a record that a runner stopped on because another one continued the run */
 export function copyRefused(runId: string): RunNotStartedError {
-  return new RunNotStartedError(runId, 'copy_refused', 'another runner continued the run, and this copy of its record is not the one to go on from. Resume it where it ran last');
+  return new RunNotStartedError(runId, 'copy_refused', 'a runner stopped on this copy of the record because another one continued the run. Resume it where it ran last');
 }
 
 /** Without a code it is about another runner, which the run's own error says too */
@@ -109,7 +116,8 @@ type OnWarning = (message: string, code?: RunWarningCode, reason?: RunSaveReason
 
 /** Why a save was not written */
 class NotSaved extends Error {
-  constructor(readonly reason: RunSaveReason) {
+  /** @param refIsBroken - Git said that the run's ref is there and names no save */
+  constructor(readonly reason: RunSaveReason, readonly refIsBroken = false) {
     super(reason);
   }
 }
@@ -126,98 +134,136 @@ function saveEnvironment(): NodeJS.ProcessEnv {
 interface GitOptions {
   input?: string | Buffer;
   env?: NodeJS.ProcessEnv;
+  /** Most that git may print. A call that prints more fails */
   maxBuffer?: number;
+  timeoutMs?: number;
+  /** Whether to read what git prints. A push has a hook that prints too (default true) */
+  read?: boolean;
 }
 
-/** What git prints, or null when it fails or takes too long */
-function gitBytes(cwd: string, args: string[], options: GitOptions = {}): Buffer | null {
-  const { status, stdout } = spawnSync('git', ['-c', 'core.fsmonitor=false', ...args], {
-    cwd,
-    env: { ...saveEnvironment(), ...options.env },
-    input: options.input ?? '',
-    stdio: ['pipe', 'pipe', 'ignore'],
-    timeout: GIT_TIMEOUT_MS,
-    killSignal: 'SIGKILL',
-    maxBuffer: options.maxBuffer ?? MAX_OUTPUT,
-  });
-  return status === 0 ? stdout : null;
-}
-
-/** As `gitBytes`, as text without the line break at its end */
-function git(cwd: string, args: string[], options?: GitOptions): string | null {
-  return gitBytes(cwd, args, options)?.toString('utf-8').replace(/\r?\n$/, '') ?? null;
+interface GitAnswer {
+  /** Exit code of git. Null when it did not run, was ended, or printed too much: then nothing is known */
+  code: number | null;
+  timedOut: boolean;
+  output: Buffer;
 }
 
 /** The ends of this process that a program in a group of its own does not notice */
 const END_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 
-interface NetworkAnswer {
-  timedOut: boolean;
-  ok: boolean;
-  /** What git printed, when that was asked for */
-  output: string;
-}
-
 /**
- * Run a call to git that talks to the code host, to its end or to the time limit. It is in a
- * group of processes of its own, so that nothing in it can ask at the terminal, and all of it
- * ends at the limit, and when this process ends. Its end is the exit of git: a hook can leave a
- * program running that holds the output open.
+ * Run git to its end or to a time limit. It is in a group of processes of its own, so that
+ * nothing in it can ask at the terminal, and all of it ends at the limit, and when this process
+ * ends. It is asked to end first: a git that is killed leaves the lock of a ref behind, and the
+ * ref can then not be written any more. Its end is the exit of git: a hook can leave a program
+ * running that holds the output open.
  */
-function runNetwork(cwd: string, args: string[], timeoutMs: number, readOutput: boolean): Promise<NetworkAnswer> {
+function runGit(cwd: string, args: string[], options: GitOptions = {}): Promise<GitAnswer> {
   return new Promise((resolve) => {
-    const child = spawn('git', args, { cwd, env: saveEnvironment(), stdio: ['ignore', readOutput ? 'pipe' : 'ignore', 'ignore'], detached: true });
-    let output = '';
+    const read = options.read ?? true;
+    let child: ChildProcess;
+    try {
+      child = spawn('git', ['-c', 'core.fsmonitor=false', ...args], {
+        cwd, env: { ...saveEnvironment(), ...options.env }, stdio: ['pipe', read ? 'pipe' : 'ignore', 'ignore'], detached: true,
+      });
+    } catch {
+      resolve({ code: null, timedOut: false, output: Buffer.alloc(0) });
+      return;
+    }
+    const parts: Buffer[] = [];
+    let size = 0;
     let drain: NodeJS.Timeout | undefined;
-    const kill = (): void => {
+    let poll: NodeJS.Timeout | undefined;
+    let stopped: 'limit' | 'output' | NodeJS.Signals | undefined;
+    let settled = false;
+
+    /** @returns Whether any process of the group is left */
+    const send = (signal: NodeJS.Signals | 0): boolean => {
+      if (child.pid === undefined) return false;
       try {
-        if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
+        return process.kill(-child.pid, signal);
       } catch {
-        child.kill('SIGKILL');
+        // No such group, or a system without them
+        return process.platform === 'win32' && child.kill(signal);
       }
     };
-    const onSignal = (signal: NodeJS.Signals): void => {
-      kill();
-      stopListening();
-      // Having a listener took the signal's own effect away. Another listener decides for itself
-      if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
-    };
-    const stopListening = (): void => {
+    const kill = (): void => void send('SIGKILL');
+    const settle = (code: number | null): void => {
+      if (settled) return;
+      settled = true;
+      for (const each of [timer, drain]) clearTimeout(each);
+      clearInterval(poll);
       process.removeListener('exit', kill);
       for (const signal of END_SIGNALS) process.removeListener(signal, onSignal);
-    };
-    const end = (answer: Omit<NetworkAnswer, 'output'>): void => {
-      clearTimeout(timer);
-      clearTimeout(drain);
-      stopListening();
       child.stdout?.destroy();
-      resolve({ ...answer, output });
-    };
-    const timer = setTimeout(() => {
-      kill();
+      child.stdin?.destroy();
       child.unref();
-      end({ timedOut: true, ok: false });
-    }, Math.min(Math.max(timeoutMs, 1), MAX_TIMEOUT_MS));
+      if (stopped && stopped !== 'limit' && stopped !== 'output' && process.listenerCount(stopped) === 0) {
+        // Having a listener took the signal's own effect away, which is the end of this process.
+        // With another listener, that one decides
+        process.kill(process.pid, stopped);
+        return;
+      }
+      resolve({ code: stopped ? null : code, timedOut: stopped === 'limit', output: Buffer.concat(parts) });
+    };
+    const stop = (why: NonNullable<typeof stopped>): void => {
+      const again = stopped !== undefined;
+      stopped = why;
+      if (again) {
+        kill();
+        settle(null);
+        return;
+      }
+      clearTimeout(timer);
+      send('SIGTERM');
+      const until = Date.now() + STOP_GRACE_MS;
+      poll = setInterval(() => {
+        if (send(0) && Date.now() < until) return;
+        kill();
+        settle(null);
+      }, 20);
+    };
+    const onSignal = (signal: NodeJS.Signals): void => stop(signal);
+    const timer = setTimeout(() => stop('limit'), Math.min(Math.max(options.timeoutMs ?? GIT_TIMEOUT_MS, 1), MAX_TIMEOUT_MS));
     process.on('exit', kill);
     for (const signal of END_SIGNALS) process.on(signal, onSignal);
 
-    child.stdout?.setEncoding('utf-8');
-    child.stdout?.on('data', (text: string) => {
-      if (output.length < MAX_OUTPUT) output += text;
+    child.stdout?.on('data', (part: Buffer) => {
+      size += part.length;
+      if (size <= (options.maxBuffer ?? MAX_OUTPUT)) parts.push(part);
+      else if (!stopped) stop('output');
     });
-    child.on('error', () => end({ timedOut: false, ok: false }));
-    child.on('close', (code) => end({ timedOut: false, ok: code === 0 }));
+    // Git can end without reading its input
+    child.stdin?.on('error', () => undefined);
+    child.stdin?.end(options.input ?? '');
+    child.on('error', () => settle(null));
+    child.on('close', (code) => {
+      if (!stopped) settle(code);
+    });
     child.on('exit', (code) => {
-      // The group has ended, or what is left of it is not ours to end
+      if (stopped) return;
+      // What is left of the group is not ours to end
       clearTimeout(timer);
-      stopListening();
-      drain = setTimeout(() => end({ timedOut: false, ok: code === 0 }), DRAIN_MS);
+      process.removeListener('exit', kill);
+      drain = setTimeout(() => settle(code), DRAIN_MS);
     });
   });
 }
 
+/** What git prints, without the line break at its end, or null when it fails or takes too long */
+async function git(cwd: string, args: string[], options?: GitOptions): Promise<string | null> {
+  const { code, output } = await runGit(cwd, args, options);
+  return code === 0 ? withoutLastBreak(output.toString('utf-8')) : null;
+}
+
+function withoutLastBreak(text: string): string {
+  return text.replace(/\r?\n$/, '');
+}
+
 /** Where a save on the code host stands to the one here: none there, this one, one that this one continues, or any other */
 type OnRemote = 'none' | 'same' | 'behind' | 'ahead';
+/** Where the record here stands to the last save here */
+type OnDisk = 'continues' | 'behind' | 'differs';
 
 /** The content of a summary file, or undefined when there is none */
 function readSummaryFile(file: string): Buffer | undefined {
@@ -231,21 +277,15 @@ function readSummaryFile(file: string): Buffer | undefined {
   }
 }
 
-/** Whether a file begins with these bytes. One that is missing or cannot be read has none */
-function beginsWith(file: string, start: Buffer): boolean {
-  if (start.length === 0) return true;
-  let fd: number | undefined;
-  try {
-    fd = openPlain(path.join(fs.realpathSync(path.dirname(file)), path.basename(file)), fs.constants.O_RDONLY);
-    const found = Buffer.alloc(start.length);
-    let length = 0;
-    for (let read = -1; length < found.length && read !== 0; length += read) read = fs.readSync(fd, found, length, found.length - length, length);
-    return length === found.length && found.equals(start);
-  } catch {
-    return false;
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
-  }
+/**
+ * Where an event log stands to the one in a save. Line breaks are compared as `\n`, and one at
+ * the end that only one of them has does not count: a checkout or an editor can change them.
+ */
+function compareLogs(here: string, saved: string): OnDisk {
+  const plain = (log: string): string => withoutLastBreak(log.replace(/\r\n/g, '\n'));
+  const [ours, theirs] = [plain(here), plain(saved)];
+  if (theirs === '' || ours === theirs || ours.startsWith(`${theirs}\n`)) return 'continues';
+  return theirs.startsWith(ours) ? 'behind' : 'differs';
 }
 
 /** One entry of a git tree, as `git mktree -z` reads it */
@@ -294,25 +334,25 @@ export class RunSaver {
   /**
    * Take the run for this runner, before its record is changed. Nothing is written but the
    * liveness file.
-   * @returns Why the run may not start here, if so: another runner has it
+   * @returns Why the run may not start here, if so: it has a runner, or a newer record
    */
   async claim(): Promise<RunNotStartedError | undefined> {
     const { runId } = this.runState;
     if (this.runState.state.error_code === 'other_runner') return copyRefused(runId);
     try {
-      this.findRepository();
+      await this.findRepository();
     } catch {
       // The first save tries again, and warns
       return undefined;
     }
-    const pid = this.holdAlive();
-    if (pid !== undefined) {
+    const other = await this.holdAlive();
+    if (other) {
       return new RunNotStartedError(runId, 'runner_alive',
-        `another runner on this machine works on it, process ${pid}. If that process is no runner, delete ${this.aliveFile()}`);
+        `another runner on this machine works on it, process ${other.pid}. If that process is no runner, delete ${this.aliveFile()}`);
     }
     // Another runner can have ended between the load of the record and now
     if (!this.runState.isOnDisk()) {
-      return new RunNotStartedError(runId, 'record_changed', 'another runner changed the record while this command started. Look at the run, and resume it if it is not complete');
+      return new RunNotStartedError(runId, 'record_changed', 'the record was changed while this command started. Look at the run, and resume it if it is not complete');
     }
     try {
       // Now, because the first step can remove the folder it is in
@@ -320,23 +360,46 @@ export class RunSaver {
     } catch {
       // The first save tries again, and warns
     }
+    let broken = false;
     try {
-      this.readTip();
-    } catch {
-      return undefined;
-    }
-    if (!this.continuesTip()) {
-      return new RunNotStartedError(runId, 'copy_behind',
-        `its newest save, ${this.ref}, is not one that this copy of its record continues: another runner went on with it. Resume it where it ran last`);
+      await this.readTip();
+      const onDisk = await this.compareWithTip();
+      if (onDisk !== 'continues') return this.notTheLast(onDisk);
+    } catch (error) {
+      // Nothing is known of the save here. The first save tries again, and warns
+      this.tipRead = false;
+      broken = error instanceof NotSaved && error.refIsBroken;
+      if (!broken) return undefined;
     }
     if (this.options.mode === 'local') return undefined;
     const answer = await this.ask(Date.now() + Math.min(this.pushLimit, ASK_TIMEOUT_MS));
     if (typeof answer === 'object') this.notAsked = answer.reason;
     else if (answer === 'ahead') {
-      return new RunNotStartedError(runId, 'remote_ahead',
-        `the remote ${RUN_SAVE_REMOTE} has a save of it that is not among the saves here, so another runner has it. Resume it where it ran last`);
+      const fetch = `git fetch ${RUN_SAVE_REMOTE} ${this.ref}:${this.ref}`;
+      let why = `the remote ${RUN_SAVE_REMOTE} has a save of it that is not among the saves here. Resume it where it ran last, or get that save with \`${fetch}\``;
+      if (broken) {
+        why = `the remote ${RUN_SAVE_REMOTE} has a save of it, and the ref here, ${this.ref}, cannot be used. `
+          + `Delete it, with \`git update-ref --no-deref -d\` or as a file in the git folder, get the save with \`${fetch}\`, and resume the run`;
+      } else if (this.tip === null) {
+        why = `the remote ${RUN_SAVE_REMOTE} has a save of it, and there is none here. Get it with \`${fetch}\`, and resume the run`;
+      }
+      return new RunNotStartedError(runId, 'remote_ahead', why);
     }
     return undefined;
+  }
+
+  /** The error for a record here that the last save here does not belong to */
+  private notTheLast(onDisk: 'behind' | 'differs'): RunNotStartedError {
+    const { runId, statePath, eventsPath } = this.runState;
+    if (onDisk === 'differs') {
+      return new RunNotStartedError(runId, 'copy_differs',
+        `its event log here and the one in its last save, ${this.ref}, went on in different ways. Resume it where it ran last`);
+    }
+    const planDir = path.dirname(statePath);
+    const files = [statePath, eventsPath].map((file) => path.relative(planDir, file).split(path.sep).join('/'));
+    return new RunNotStartedError(runId, 'copy_behind',
+      `it is older than the last save of the run, which holds the whole record. Put ${files.join(' and ')} from that save into ${planDir}, `
+      + `each with \`git show ${this.ref}:<file>\`, and resume the run`);
   }
 
   /** Warn about what `claim` could not do. Call it once the run has begun, so that the warning is in its log */
@@ -365,7 +428,7 @@ export class RunSaver {
     this.timedOut = false;
     this.refreshAlive();
     try {
-      this.write();
+      await this.write();
     } catch (error) {
       if (!this.isRefused) this.warn('save_not_written', error instanceof NotSaved ? error.reason : 'git_failed');
       return;
@@ -408,99 +471,130 @@ export class RunSaver {
   }
 
   /** Find the repository that the steps work in. @throws NotSaved */
-  private findRepository(): void {
+  private async findRepository(): Promise<void> {
     if (this.commonDir !== undefined) return;
     const run = parseRunId(this.runState.runId);
     if (!run || !PLAN_ID_PATTERN.test(run.planId)) throw new NotSaved('run_id_form');
     const cwd = this.options.workingDirectory;
-    const commonDir = git(cwd, ['rev-parse', '--git-common-dir']);
+    const commonDir = await git(cwd, ['rev-parse', '--git-common-dir']);
     // Not asked when the first answer took too long
-    const gitDir = commonDir && git(cwd, ['rev-parse', '--absolute-git-dir']);
+    const gitDir = commonDir && await git(cwd, ['rev-parse', '--absolute-git-dir']);
     if (!commonDir || !gitDir) throw new NotSaved('no_repository');
     this.gitDir = gitDir;
-    this.commonDir = fs.realpathSync(path.resolve(cwd, commonDir));
     // The first step can remove the worktree
-    this.head = this.readHead();
+    this.head = await this.readHead();
+    this.commonDir = fs.realpathSync(path.resolve(cwd, commonDir));
   }
 
   /** The head commit of the work, or null when there is none */
-  private readHead(): string | null {
-    const head = git(this.options.workingDirectory, ['rev-parse', '-q', '--verify', 'HEAD^{commit}']);
+  private async readHead(): Promise<string | null> {
+    const head = await git(this.options.workingDirectory, ['rev-parse', '-q', '--verify', 'HEAD^{commit}']);
     return head !== null && FACT_FORMS.commit.test(head) ? head : null;
   }
 
-  /** As `git`, in the repository itself and not in a worktree of it */
-  private repo(args: string[], options?: GitOptions): string | null {
+  /** As `runGit`, in the repository itself and not in a worktree of it */
+  private runInRepo(args: string[], options?: GitOptions): Promise<GitAnswer> {
     const folder = this.commonDir ?? '';
-    return git(folder, ['--git-dir', folder, ...args], options);
+    return runGit(folder, ['--git-dir', folder, ...args], options);
   }
 
-  /** As `repo`, for what a save cannot do without. @throws NotSaved */
-  private need(args: string[], options?: GitOptions): string {
-    const printed = this.repo(args, options);
-    if (printed === null) throw new NotSaved('git_failed');
-    return printed;
+  /** For what a save cannot do without: what git prints. @throws NotSaved */
+  private async need(args: string[], options?: GitOptions): Promise<string> {
+    return withoutLastBreak((await this.needBytes(args, options)).toString('utf-8'));
+  }
+
+  private async needBytes(args: string[], options?: GitOptions): Promise<Buffer> {
+    const { code, output } = await this.runInRepo(args, options);
+    if (code !== 0) throw new NotSaved('git_failed');
+    return output;
   }
 
   /**
    * Whether the working directory is still in the worktree it was in. A folder above one
    * that was removed can be in another worktree, or in another repository
    */
-  private worktreeStays(): boolean {
-    return git(this.options.workingDirectory, ['rev-parse', '--absolute-git-dir']) === this.gitDir;
+  private async worktreeStays(): Promise<boolean> {
+    return await git(this.options.workingDirectory, ['rev-parse', '--absolute-git-dir']) === this.gitDir;
   }
 
   /** Read the save that the run's ref names, from which alone this runner moves it. @throws NotSaved */
-  private readTip(): void {
-    this.tip = this.readRef();
+  private async readTip(): Promise<void> {
+    this.tip = null;
+    this.tip = await this.readRef();
     this.tipRead = true;
   }
 
   /**
-   * The save that the run's ref names, or null when there is none, or git cannot read it.
+   * The save that the run's ref names, or null when there is none.
    * @throws NotSaved when it stands for another ref, such as a branch, which a save would
-   *   move, or names no commit
+   *   move, when it names no commit, and when git does not say
    */
-  private readRef(): string | null {
-    if (this.repo(['symbolic-ref', '-q', this.ref]) !== null) throw new NotSaved('ref_not_usable');
-    const id = this.repo(['rev-parse', '-q', '--verify', this.ref]);
-    if (id !== null && this.repo(['rev-parse', '-q', '--verify', `${this.ref}^{commit}`]) !== id) throw new NotSaved('ref_not_usable');
+  private async readRef(): Promise<string | null> {
+    // Its exit code is 1 for a ref that is none of these, and for one that is missing
+    const link = await this.runInRepo(['symbolic-ref', '-q', this.ref]);
+    if (link.code === 0) throw new NotSaved('ref_not_usable', true);
+    if (link.code !== 1) throw new NotSaved('git_failed', link.code !== null);
+    const named = await this.runInRepo(['rev-parse', '-q', '--verify', this.ref]);
+    if (named.code === 1) return null;
+    const id = named.output.toString('utf-8').trim();
+    const commit = await this.runInRepo(['rev-parse', '-q', '--verify', `${this.ref}^{commit}`]);
+    if (named.code !== 0 || commit.code === null) throw new NotSaved('git_failed');
+    if (commit.code !== 0 || commit.output.toString('utf-8').trim() !== id) throw new NotSaved('ref_not_usable', true);
     return id;
   }
 
-  /** Whether this copy of the record goes on from the last save: its event log begins with the one in the save */
-  private continuesTip(): boolean {
-    if (this.tip === null) return true;
-    const log = this.runState.eventsPath;
-    const saved = this.repo(['rev-parse', '-q', '--verify', `${this.tip}:${path.basename(path.dirname(log))}/${path.basename(log)}`]);
-    if (saved === null) return true;
-    const folder = this.commonDir ?? '';
-    const bytes = gitBytes(folder, ['--git-dir', folder, 'cat-file', 'blob', saved], { maxBuffer: MAX_FILE_BYTES + 1 });
-    return bytes !== null && beginsWith(log, bytes);
+  /**
+   * Whether the record here is the one to go on from: its log goes on from the log in the last
+   * save, and its state is not older than the one there.
+   * @throws NotSaved when one of them cannot be read
+   */
+  private async compareWithTip(): Promise<OnDisk> {
+    if (this.tip === null) return 'continues';
+    const { statePath, eventsPath } = this.runState;
+    const planDir = path.dirname(statePath);
+    const listed = (await this.need(['ls-tree', '-r', '-z', this.tip])).split('\0').map((line) => line.split('\t'));
+    const saved = async (file: string): Promise<string | undefined> => {
+      const name = path.relative(planDir, file).split(path.sep).join('/');
+      const entry = listed.find(([, each]) => each === name)?.[0];
+      if (entry === undefined) return undefined;
+      return (await this.needBytes(['cat-file', 'blob', entry.split(' ')[2]], { maxBuffer: MAX_FILE_BYTES })).toString('utf-8');
+    };
+    let here: string;
+    try {
+      const folder = path.dirname(eventsPath);
+      here = statusOf(folder) ? readSummaryFile(path.join(fs.realpathSync(folder), path.basename(eventsPath)))?.toString('utf-8') ?? '' : '';
+    } catch {
+      throw new NotSaved('summary_not_readable');
+    }
+    const log = compareLogs(here, await saved(eventsPath) ?? '');
+    if (log !== 'continues') return log;
+    const then = Date.parse(updatedAt(await saved(statePath)));
+    return Date.parse(this.runState.state.updated_at) < then ? 'behind' : 'continues';
   }
 
   /** Write one save, and move the ref to it. @throws NotSaved */
-  private write(): void {
-    this.findRepository();
-    if (!this.aliveTimer) this.holdAlive();
+  private async write(): Promise<void> {
+    await this.findRepository();
+    if (!this.aliveTimer) await this.holdAlive();
     if (!this.tipRead) {
-      this.readTip();
-      // It could not be read when the run started
-      if (!this.continuesTip()) {
-        this.refuse();
-        throw new NotSaved('git_failed');
+      // It could not be read when the run started. Whose the save there is cannot be told any
+      // more, so it stays as it is, and this run does not count as one that another runner has
+      await this.readTip();
+      if (await this.compareWithTip() !== 'continues') {
+        this.tipRead = false;
+        throw new NotSaved('ref_not_usable');
       }
     }
-    const stays = this.worktreeStays();
-    if (stays) this.head = this.readHead();
+    const stays = await this.worktreeStays();
+    if (stays) this.head = await this.readHead();
     const { head } = this;
-    const { files, updatedAt } = this.summary({ commit: head, unsaved: stays ? this.countUnsaved() : null });
+    const { files, updatedAt } = this.summary({ commit: head, unsaved: stays ? await this.countUnsaved() : null });
 
-    const blob = (content: Buffer): string => this.need(['hash-object', '-w', '--stdin'], { input: content });
-    const tree = (entries: string[]): string => this.need(['mktree', '-z'], { input: entries.join('') });
-    const entries = [treeEntry('blob', blob(files.state.content), files.state.name)];
-    if (files.plan) entries.push(treeEntry('blob', blob(files.plan), 'plan.json'));
-    if (files.events) entries.push(treeEntry('tree', tree([treeEntry('blob', blob(files.events), 'events.jsonl')]), files.suffix));
+    const blob = (content: Buffer): Promise<string> => this.need(['hash-object', '-w', '--stdin'], { input: content });
+    const tree = (entries: string[]): Promise<string> => this.need(['mktree', '-z'], { input: entries.join('') });
+    const entries = [treeEntry('blob', await blob(files.state.content), files.state.name)];
+    if (files.plan) entries.push(treeEntry('blob', await blob(files.plan), 'plan.json'));
+    if (files.events) entries.push(treeEntry('tree', await tree([treeEntry('blob', await blob(files.events), 'events.jsonl')]), files.suffix));
 
     const date = `@${Math.max(0, Math.floor(updatedAt / 1000) || 0)} +0000`;
     const env = {
@@ -509,18 +603,20 @@ export class RunSaver {
     };
     const message = `run ${this.runState.runId}, event ${highestEventId(files.events?.toString('utf-8') ?? '')}`;
     const parents = [this.tip, head].flatMap((parent) => (parent === null ? [] : ['-p', parent]));
-    const commit = this.need(['commit-tree', tree(entries), ...parents, '-m', message], { env });
+    const commit = await this.need(['commit-tree', await tree(entries), ...parents, '-m', message], { env });
 
-    const move = (from: string | null): boolean =>
-      this.repo(['update-ref', '--no-deref', this.ref, commit, from ?? '0'.repeat(commit.length)], { env }) !== null;
-    if (!move(this.tip)) {
-      const now = this.readRef();
+    const move = async (from: string | null): Promise<boolean> =>
+      (await this.runInRepo(['update-ref', '--no-deref', this.ref, commit, from ?? '0'.repeat(commit.length)], { env })).code === 0;
+    const isMoved = await move(this.tip);
+    // A hook can keep git until the limit after the ref has moved
+    const now = isMoved ? commit : await this.readRef();
+    if (now !== commit) {
       if (now !== null && now !== this.tip) {
         this.refuse();
         throw new NotSaved('git_failed');
       }
       // Someone deleted the ref. This save still has those before it as its parents
-      if (now !== null || this.tip === null || !move(null)) throw new NotSaved('git_failed');
+      if (now !== null || this.tip === null || !await move(null)) throw new NotSaved('git_failed');
     }
     this.tip = commit;
   }
@@ -558,17 +654,17 @@ export class RunSaver {
    * Number of paths with changes that no commit holds, in the whole working tree of the
    * work. The run's own files are not counted. Null when git does not say.
    */
-  private countUnsaved(): number | null {
+  private async countUnsaved(): Promise<number | null> {
     try {
       const cwd = this.options.workingDirectory;
-      const top = git(cwd, ['rev-parse', '--show-toplevel']);
+      const top = await git(cwd, ['rev-parse', '--show-toplevel']);
       if (!top) return null;
       const planDir = fs.realpathSync(path.dirname(this.runState.statePath));
       const own = [path.join(planDir, 'plan.json'), path.join(planDir, path.basename(this.runState.statePath)),
         path.join(planDir, path.basename(path.dirname(this.runState.eventsPath)))]
         .map((file) => path.relative(fs.realpathSync(top), file).split(path.sep).join('/'))
         .filter((file) => !path.isAbsolute(file) && file.split('/')[0] !== '..');
-      const changed = git(cwd, [
+      const changed = await git(cwd, [
         'status', '--porcelain', '-z', '--untracked-files=all', '--no-renames', '--', ':/', ...own.map((file) => `:(top,exclude,literal)${file}`),
       ], { maxBuffer: MAX_STATUS_BYTES });
       return changed === null ? null : changed.split('\0').length - 1;
@@ -594,26 +690,23 @@ export class RunSaver {
 
   private async whyNotPushed(): Promise<RunPushReason | undefined> {
     const deadline = Date.now() + this.pushLimit;
-    try {
-      // Without the remote, git would take the name for a folder
-      if (this.repo(['remote', 'get-url', RUN_SAVE_REMOTE]) === null) return 'no_remote';
-      // Settings of the project that are for its own pushes, and that a push of one ref fails with.
-      // Its pre-push hook runs as for any other, and what it prints is not read
-      const pushed = await this.network([
-        '-c', `remote.${RUN_SAVE_REMOTE}.mirror=false`, '-c', 'push.pushOption=',
-        'push', '--quiet', '--no-signed', '--no-follow-tags', '--recurse-submodules=no', RUN_SAVE_REMOTE, `${this.tip ?? ''}:${this.ref}`,
-      ], deadline, false);
-      if (pushed.ok) return undefined;
-      if (pushed.timedOut) return 'push_timeout';
-      // Why it failed is for the code host to say, and not for a hook
-      const answer = await this.ask(deadline);
-      if (typeof answer === 'object') return answer.reason;
-      if (answer === 'same') return undefined;
-      if (answer === 'ahead') this.refuse();
-      return 'push_refused';
-    } catch {
-      return 'push_failed';
-    }
+    const place = await this.place();
+    // Without the remote, git would take the name for a folder
+    if (await git(place.cwd, [...place.args, 'remote', 'get-url', RUN_SAVE_REMOTE]) === null) return 'no_remote';
+    // Settings of the project that are for its own pushes, and that a push of one ref fails with.
+    // Its pre-push hook runs as for any other, and what it prints is not read
+    const pushed = await this.network(place, [
+      '-c', `remote.${RUN_SAVE_REMOTE}.mirror=false`, '-c', 'push.pushOption=',
+      'push', '--quiet', '--no-signed', '--no-follow-tags', '--recurse-submodules=no', RUN_SAVE_REMOTE, `${this.tip ?? ''}:${this.ref}`,
+    ], deadline, false);
+    if (pushed.code === 0) return undefined;
+    if (pushed.timedOut) return 'push_timeout';
+    // Why it failed is for the code host to say, and not for a hook
+    const answer = await this.ask(deadline);
+    if (typeof answer === 'object') return answer.reason;
+    if (answer === 'same') return undefined;
+    if (answer === 'ahead') this.refuse();
+    return 'push_refused';
   }
 
   /**
@@ -621,47 +714,57 @@ export class RunSaver {
    * push goes to, and then one that is ahead counts, and after that one that does not answer.
    */
   private async ask(deadline: number): Promise<OnRemote | { reason: RunPushReason }> {
-    const addresses = this.repo(['remote', 'get-url', '--push', '--all', RUN_SAVE_REMOTE]);
+    const place = await this.place();
+    const addresses = await git(place.cwd, [...place.args, 'remote', 'get-url', '--push', '--all', RUN_SAVE_REMOTE]);
     if (!addresses) return { reason: 'no_remote' };
-    const fetched = this.repo(['remote', 'get-url', RUN_SAVE_REMOTE]);
+    const fetched = await git(place.cwd, [...place.args, 'remote', 'get-url', RUN_SAVE_REMOTE]);
     let worst: OnRemote | { reason: RunPushReason } = 'same';
     for (const address of addresses.split('\n')) {
       // By its name, the remote's own settings count
-      const answer = await this.network(['ls-remote', '--', address === fetched ? RUN_SAVE_REMOTE : address, this.ref], deadline, true);
-      if (!answer.ok) {
+      const answer = await this.network(place, ['ls-remote', '--', address === fetched ? RUN_SAVE_REMOTE : address, this.ref], deadline, true);
+      if (answer.code !== 0) {
         worst = { reason: answer.timedOut ? 'push_timeout' : 'push_failed' };
         continue;
       }
-      const line = answer.output.split('\n').find((each) => each.split('\t')[1] === this.ref);
-      const there = this.compare(line?.split('\t')[0]);
+      const line = answer.output.toString('utf-8').split('\n').find((each) => each.split('\t')[1] === this.ref);
+      const there = await this.compareWithRemote(line?.split('\t')[0]);
       if (there === 'ahead') return there;
-      if (there !== 'same' && typeof worst === 'string') worst = there;
+      if (there === undefined) worst = { reason: 'push_failed' };
+      else if (there !== 'same' && typeof worst === 'string') worst = there;
     }
     return worst;
   }
 
-  private compare(there: string | undefined): OnRemote {
+  /** @returns Undefined when git does not say. Only what it does say can make the run another runner's */
+  private async compareWithRemote(there: string | undefined): Promise<OnRemote | undefined> {
     if (there === undefined) return 'none';
     if (there === this.tip) return 'same';
-    // It fails too for a save that is not here
-    const isOlder = this.tip !== null && FACT_FORMS.commit.test(there) && this.repo(['merge-base', '--is-ancestor', there, this.tip]) !== null;
-    return isOlder ? 'behind' : 'ahead';
+    if (!FACT_FORMS.commit.test(there)) return undefined;
+    if (this.tip === null) return 'ahead';
+    const isHere = await this.runInRepo(['cat-file', '-e', there]);
+    if (isHere.code === 1) return 'ahead';
+    if (isHere.code !== 0) return undefined;
+    const isOlder = await this.runInRepo(['merge-base', '--is-ancestor', there, this.tip]);
+    if (isOlder.code === 0) return 'behind';
+    return isOlder.code === 1 ? 'ahead' : undefined;
   }
 
   /**
-   * A call that talks to the code host. It works in the worktree, where the project's hooks
-   * expect to be, or in the main checkout when the worktree is gone.
+   * Where git is called for what the remote and the project's hooks are: the worktree, which can
+   * have settings of its own, or the main checkout when the worktree is gone.
    */
-  private async network(args: string[], deadline: number, readOutput: boolean): Promise<NetworkAnswer> {
-    const left = deadline - Date.now();
-    let answer: NetworkAnswer = { timedOut: true, ok: false, output: '' };
-    if (left > 0 && this.worktreeStays()) {
-      answer = await runNetwork(this.options.workingDirectory, args, left, readOutput);
-    } else if (left > 0) {
-      const commonDir = this.commonDir ?? '';
-      const folder = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : commonDir;
-      answer = await runNetwork(folder, ['--git-dir', commonDir, ...args], left, readOutput);
-    }
+  private async place(): Promise<{ cwd: string; args: string[] }> {
+    if (await this.worktreeStays()) return { cwd: this.options.workingDirectory, args: [] };
+    const commonDir = this.commonDir ?? '';
+    return { cwd: path.basename(commonDir) === '.git' ? path.dirname(commonDir) : commonDir, args: ['--git-dir', commonDir] };
+  }
+
+  /** A call that talks to the code host */
+  private async network(place: { cwd: string; args: string[] }, args: string[], deadline: number, read: boolean): Promise<GitAnswer> {
+    const timeoutMs = deadline - Date.now();
+    const answer = timeoutMs > 0
+      ? await runGit(place.cwd, [...place.args, ...args], { timeoutMs, read })
+      : { code: null, timedOut: true, output: Buffer.alloc(0) };
     if (answer.timedOut) this.timedOut = true;
     return answer;
   }
@@ -697,44 +800,38 @@ export class RunSaver {
 
   /**
    * Take the run's liveness file, and keep it up to date from then on. One that a dead process
-   * left is taken over, and so is one that cannot be read or is from another machine.
-   * @returns The process ID of a runner on this machine that has it and is alive
+   * left is taken over, and so is one that cannot be read or is from another machine. Only one
+   * process at a time looks at the file and replaces it.
+   * @returns The runner on this machine that has it and is alive
    */
-  private holdAlive(): number | undefined {
+  private async holdAlive(): Promise<{ pid: number } | undefined> {
     const file = this.aliveFile();
     if (!file) return undefined;
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      for (let attempt = 0; attempt < 5 && !this.makeAlive(file); attempt++) {
-        const seen = readAlive(file);
-        const other = seen && liveRunner(seen);
-        if (other) return other;
-        takeAway(file, seen);
+      const release = await lock(`${file}.lock`);
+      try {
+        const pid = liveRunner(readAlive(file));
+        if (pid !== undefined) return { pid };
+        const temporary = this.writeAlive(file);
+        try {
+          fs.renameSync(temporary, file);
+        } finally {
+          fs.rmSync(temporary, { force: true });
+        }
+      } finally {
+        release();
       }
     } catch {
-      // The run goes on without the file. A reader then takes it for one that was interrupted
+      // The folder cannot be written, or a folder is in the file's place. The run goes on without
+      // the file, and a reader then takes it for one that was interrupted
+      const pid = liveRunner(readAlive(file));
+      if (pid !== undefined) return { pid };
     }
     this.aliveTimer = setInterval(() => this.refreshAlive(), ALIVE_INTERVAL_MS);
     // It does not keep the process running
     this.aliveTimer.unref();
     return undefined;
-  }
-
-  /** Make the liveness file, whole from its first moment. @returns Whether there was none */
-  private makeAlive(file: string): boolean {
-    const temporary = this.writeAlive(file);
-    try {
-      fs.linkSync(temporary, file);
-      return true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
-      // A file system without links
-      if (statusOf(file)) return false;
-      fs.copyFileSync(temporary, file, fs.constants.COPYFILE_EXCL);
-      return true;
-    } finally {
-      fs.rmSync(temporary, { force: true });
-    }
   }
 
   /** @returns The path of a new file beside the liveness file that says what that should say now */
@@ -751,11 +848,14 @@ export class RunSaver {
     const file = this.aliveFile();
     if (!file || !this.aliveTimer || this.ended) return;
     try {
-      if (statusOf(file) && !this.isOwn(file)) return;
+      const isThere = statusOf(file) !== undefined;
+      // While it is there, no other runner takes it: this process is alive
+      if (isThere && !this.isOwn(file)) return;
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const temporary = this.writeAlive(file);
       try {
-        fs.renameSync(temporary, file);
+        if (isThere) fs.renameSync(temporary, file);
+        else fs.copyFileSync(temporary, file, fs.constants.COPYFILE_EXCL);
       } finally {
         fs.rmSync(temporary, { force: true });
       }
@@ -779,6 +879,16 @@ function readAlive(file: string): string | undefined {
   }
 }
 
+/** When a state file was last written, as it says itself. Empty when it does not */
+function updatedAt(state: string | undefined): string {
+  try {
+    const { updated_at: time } = JSON.parse(state ?? '') as { updated_at?: unknown };
+    return typeof time === 'string' ? time : '';
+  } catch {
+    return '';
+  }
+}
+
 function parseAlive(text: string | undefined): { host?: unknown; pid?: unknown } {
   try {
     return (JSON.parse(text ?? '') ?? {}) as { host?: unknown; pid?: unknown };
@@ -788,7 +898,7 @@ function parseAlive(text: string | undefined): { host?: unknown; pid?: unknown }
 }
 
 /** The process that a liveness file names, when it is alive, on this machine and not this one */
-function liveRunner(text: string): number | undefined {
+function liveRunner(text: string | undefined): number | undefined {
   const { host, pid } = parseAlive(text);
   if (host !== os.hostname() || typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) return undefined;
   try {
@@ -800,22 +910,57 @@ function liveRunner(text: string): number | undefined {
   }
 }
 
-/** Remove the liveness file that was read, and not one that another runner made meanwhile. @throws Error for a folder */
-function takeAway(file: string, seen: string | undefined): void {
-  const status = statusOf(file);
-  if (!status) return;
-  if (status.isDirectory()) throw new Error('A folder is in the place of the liveness file');
-  const aside = `${file}.${process.pid}.old`;
+/**
+ * Wait until this process alone is in the part that the folder `name` stands for. One that stays
+ * the same for longer than any process needs is of a process that was killed in it.
+ * @returns What ends the part
+ * @throws Error when the folder cannot be made
+ */
+async function lock(name: string): Promise<() => void> {
+  const identity = (): string | undefined => {
+    const status = statusOf(name);
+    return status && `${status.dev} ${status.ino} ${status.mtimeMs}`;
+  };
+  let seen: string | undefined;
+  let since = 0;
+  for (;;) {
+    try {
+      fs.mkdirSync(name);
+      const own = identity();
+      return () => {
+        try {
+          if (identity() === own) fs.rmdirSync(name);
+        } catch {
+          // The next process waits until it is old
+        }
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    const now = identity();
+    if (now !== seen) {
+      seen = now;
+      since = performance.now();
+    } else if (now !== undefined && performance.now() - since > LOCK_LIMIT_MS) {
+      takeAway(name, now, identity);
+      seen = undefined;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5 + Math.random() * 15));
+  }
+}
+
+/** Remove an old lock, and not one that another process made in its place just now */
+function takeAway(name: string, old: string, identity: () => string | undefined): void {
+  const aside = `${name}.${process.pid}.old`;
+  if (identity() !== old) return;
   try {
-    fs.renameSync(file, aside);
+    fs.renameSync(name, aside);
   } catch (error) {
-    // Another runner was faster
+    // Another process was faster
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw error;
   }
-  try {
-    if (readAlive(aside) !== seen) fs.linkSync(aside, file);
-  } finally {
-    fs.rmSync(aside, { force: true });
-  }
+  const status = fs.lstatSync(aside);
+  if (`${status.dev} ${status.ino} ${status.mtimeMs}` === old) fs.rmSync(aside, { recursive: true, force: true });
+  else fs.renameSync(aside, name);
 }
