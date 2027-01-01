@@ -97,6 +97,10 @@
     "error": {
       "type": "string"
     },
+    "error_code": {
+      "description": "Present when the run failed for its saves, and not for a step",
+      "$ref": "#/definitions/RunSaveErrorCode"
+    },
     "pause_reason": {
       "type": "string"
     },
@@ -118,6 +122,10 @@
     "tokens_used": {
       "description": "Tokens used by every session in the run that reported them",
       "$ref": "#/definitions/RunTokens"
+    },
+    "work": {
+      "description": "The work that the run's last save stands on, written before the save was made. Absent in a run that the runner never saved",
+      "$ref": "#/definitions/RunWork"
     }
   },
   "definitions": {
@@ -491,6 +499,14 @@
         }
       }
     },
+    "RunSaveErrorCode": {
+      "description": "Why the runner stopped a run over its saves: another runner saved it, or its last save is not on the code host",
+      "type": "string",
+      "enum": [
+        "other_runner",
+        "save_required"
+      ]
+    },
     "RunApprovalWait": {
       "description": "A step a run stopped before, until a person approves it",
       "type": "object",
@@ -571,6 +587,32 @@
         },
         "timestamp": {
           "$ref": "#/definitions/RunTimestamp"
+        }
+      }
+    },
+    "RunWork": {
+      "description": "What a save says of the work in the run's repository, as it was just before the save",
+      "type": "object",
+      "required": [
+        "commit",
+        "unsaved"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "commit": {
+          "description": "The head commit, which the save carries along. Null when there is none",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+        },
+        "unsaved": {
+          "description": "Number of paths with changes that no commit holds, without the run's own files. Null when git did not say",
+          "type": [
+            "number",
+            "null"
+          ]
         }
       }
     }

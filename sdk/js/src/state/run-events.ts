@@ -90,6 +90,30 @@ export type RunArchiveReason =
   /** The time for a stop's archive was over */
   | 'timeout';
 
+/** Why a save of the run was not written to its ref */
+export type RunSaveReason =
+  /** The run is in no git repository, or git cannot be run there */
+  | 'no_repository'
+  /** The run's ID, from before plan IDs were checked, can name no ref */
+  | 'run_id_form'
+  /** The plan, the state or the log is not a plain file, is too large, or cannot be read or written */
+  | 'summary_not_readable'
+  /** The run's ref stands for another ref, or names no commit */
+  | 'ref_not_usable'
+  /** Git did not write the save */
+  | 'git_failed';
+
+/** Why a save of the run is not on the code host */
+export type RunPushReason =
+  /** The repository has no remote to push to */
+  | 'no_remote'
+  /** The code host answered, and did not take it */
+  | 'push_refused'
+  /** Git could not push: no connection, no sign-in, or a hook that stopped it */
+  | 'push_failed'
+  /** The time for a push was over */
+  | 'push_timeout';
+
 /** What a warning is about */
 export type RunWarningCode =
   /** Step output is not saved: git did not confirm that its folder is ignored */
@@ -105,7 +129,11 @@ export type RunWarningCode =
   /** Lines before this one can be missing: the event log could not be written for a time */
   | 'events_not_written'
   /** A fact was left out, because its value is not in the form the record allows. `field` names it */
-  | 'fact_not_written';
+  | 'fact_not_written'
+  /** The run's ref does not have the last save. `reason` says why */
+  | 'save_not_written'
+  /** The last save is only on this machine, although the setting asks for a push. `reason` says why */
+  | 'save_not_pushed';
 
 /** Why a step, a phase or a run failed */
 export type RunErrorCode =
@@ -119,6 +147,10 @@ export type RunErrorCode =
   | 'steps_failed'
   | 'budget_spent'
   | 'unknown_permission_mode'
+  /** Another runner saved the run since this one started */
+  | 'other_runner'
+  /** The setting asks that the last save is on the code host before a step starts, and it is not */
+  | 'save_required'
   | 'run_failed';
 
 /** The sentence for each error code. `n` is the number the sentence is about, if it has one */
@@ -133,6 +165,8 @@ const ERROR_SENTENCES: Record<RunErrorCode, (n?: number) => string> = {
   steps_failed: (n?: number) => `${n ?? 'Some'} step(s) failed`,
   budget_spent: () => "The run's budget is spent",
   unknown_permission_mode: () => 'A step has an unknown permission mode',
+  other_runner: () => 'Another runner continued the run',
+  save_required: () => 'The last save of the run is not on the code host',
   run_failed: () => 'The run failed',
 };
 
@@ -161,8 +195,8 @@ export interface RunEventMetadata extends RunFacts, Partial<RunStepFacts> {
   exit_code?: number;
   cost_usd?: number;
   tokens_used?: RunTokens;
-  /** Why the step runs again, or why detail is not archived */
-  reason?: RunRetryReason | RunArchiveReason;
+  /** Why the step runs again, why detail is not archived, or why a save is not written or not pushed */
+  reason?: RunRetryReason | RunArchiveReason | RunSaveReason | RunPushReason;
   /** The on_failure handler that ran: its command without arguments, or `unknown` when that is no plain name */
   handler?: string;
   handler_cost_usd?: number;
@@ -261,7 +295,7 @@ export class RunEventLog {
   /** Write one event in one append, with the warning about lost events before it if there were any */
   append(event: RunEventInput, timestamp: string): void {
     try {
-      const id = this.nextId ?? highestEventId(this.file) + 1;
+      const id = this.nextId ?? (fs.existsSync(this.file) ? highestEventId(fs.readFileSync(this.file, 'utf-8')) : 0) + 1;
       this.nextId = undefined;
       const events: RunEventInput[] = this.eventsLost
         ? [{ type: 'warning', metadata: { code: 'events_not_written' } }, event]
@@ -304,10 +338,9 @@ export class RunEventLog {
  * number that JavaScript counts to, every later line would get the same ID. The
  * IDs then go on from the highest one below it, so they are not in order there.
  */
-function highestEventId(file: string): number {
-  if (!fs.existsSync(file)) return 0;
+export function highestEventId(log: string): number {
   let highest = 0;
-  for (const line of fs.readFileSync(file, 'utf-8').split('\n')) {
+  for (const line of log.split('\n')) {
     try {
       const id = (JSON.parse(line) as { event_id?: unknown } | null)?.event_id;
       if (typeof id === 'number' && Number.isInteger(id) && id <= HIGHEST_ID && id > highest) highest = id;

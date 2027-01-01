@@ -701,7 +701,7 @@ export function loadStateConfig(projectRoot?: string): StateConfig {
 // Plugin Configuration (Simplified v2)
 // ============================================================================
 
-import { FABER_DEFAULTS } from './defaults.js';
+import { FABER_DEFAULTS, RUN_SAVE_MODES } from './defaults.js';
 import type { FaberPluginConfig, LegacyFaberPluginConfig } from './types.js';
 
 /** Path to unified config file */
@@ -723,6 +723,7 @@ const FaberPluginConfigSchema = z.object({
       path: z.string().optional(),
       approver_name: z.boolean().optional(),
       detail_archive: z.string().optional(),
+      save: z.enum(RUN_SAVE_MODES).optional(),
     })
     .optional(),
   changelog: z
@@ -898,6 +899,11 @@ export function loadFaberPluginConfig(
     if (approverName !== undefined) migrated.runs = { ...migrated.runs, approver_name: approverName === true };
     const detailArchive = legacyRuns?.['detail_archive'];
     if (typeof detailArchive === 'string') migrated.runs = { ...migrated.runs, detail_archive: detailArchive };
+    if (legacyRuns?.['save'] !== undefined) {
+      const save = RUN_SAVE_MODES.find((mode) => mode === legacyRuns['save']);
+      if (!save) throw new ConfigValidationError([`runs.save: must be one of ${RUN_SAVE_MODES.join(', ')}`]);
+      migrated.runs = { ...migrated.runs, save };
+    }
     return {
       workflows: { ...defaultConfig.workflows, ...migrated.workflows },
       runs: { ...defaultConfig.runs, ...migrated.runs },

@@ -19,6 +19,15 @@ export const FABER_PATHS = {
   changelog: '.fractary/changelog.ndjson',
 } as const;
 
+/** How a run can be saved, as `faber.runs.save` and FABER_RUNS_SAVE name it */
+export const RUN_SAVE_MODES = ['local', 'push', 'required'] as const;
+
+/**
+ * `local` writes a run's git ref and pushes nothing. `push` also pushes it, and goes on
+ * when that fails. `required` starts no step until the last save is on the code host
+ */
+export type RunSaveMode = (typeof RUN_SAVE_MODES)[number];
+
 /**
  * Default logging configuration
  * These are hardcoded and no longer configurable via config file
