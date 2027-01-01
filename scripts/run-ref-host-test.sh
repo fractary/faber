@@ -17,7 +17,6 @@ set -u
 URL="${1:?Usage: $0 <url of a throwaway repository>}"
 RUN_ID="acme-widgets-1-run-2030-01-01T00-00-00Z"
 REF="refs/faber/runs/$RUN_ID"
-PLAN_DIR=".fractary/faber/runs/acme-widgets-1"
 SUFFIX="2030-01-01T00-00-00Z"
 
 WORK_DIR="$(mktemp -d)"
@@ -45,22 +44,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Write a save: a commit whose tree holds the summary files under the paths they
-# have in the plan's folder, made through a private index file, so that the
-# branch, the index and the working tree are not touched (§1.7, proposed details).
+# Write a save as the runner does (sdk/js/src/state/run-save.ts): a commit whose
+# tree holds the summary files under the paths they have in the plan's folder, with
+# that folder as its root. It is made through git objects, so that the branch, the
+# index and the working tree are not touched (§1.7, proposed details).
 # save <repository> <event count> -> prints the commit
 save() {
-  local repo="$1" events="$2" index blob_state blob_events blob_plan tree parents=() previous work
-  index="$(mktemp -u)"
+  local repo="$1" events="$2" blob_state blob_events blob_plan folder tree parents=() previous work
   blob_plan="$(printf '{"id":"acme-widgets-1"}\n' | git -C "$repo" hash-object -w --stdin)"
   blob_state="$(printf '{"run_id":"%s","status":"in_progress","events":%s}\n' "$RUN_ID" "$events" | git -C "$repo" hash-object -w --stdin)"
   blob_events="$(for i in $(seq 1 "$events"); do printf '{"event_id":%s,"source":"runner"}\n' "$i"; done | git -C "$repo" hash-object -w --stdin)"
-  GIT_INDEX_FILE="$index" git -C "$repo" update-index --add \
-    --cacheinfo "100644,$blob_plan,$PLAN_DIR/plan.json" \
-    --cacheinfo "100644,$blob_state,$PLAN_DIR/state-$SUFFIX.json" \
-    --cacheinfo "100644,$blob_events,$PLAN_DIR/$SUFFIX/events.jsonl"
-  tree="$(GIT_INDEX_FILE="$index" git -C "$repo" write-tree)"
-  rm -f "$index"
+  folder="$(printf '100644 blob %s\tevents.jsonl\000' "$blob_events" | git -C "$repo" mktree -z)"
+  tree="$(printf '100644 blob %s\tplan.json\000100644 blob %s\tstate-%s.json\000040000 tree %s\t%s\000' \
+    "$blob_plan" "$blob_state" "$SUFFIX" "$folder" "$SUFFIX" | git -C "$repo" mktree -z)"
   # Parents: the previous save, and the work's head commit
   previous="$(git -C "$repo" rev-parse -q --verify "$REF" 2>/dev/null)"
   work="$(git -C "$repo" rev-parse HEAD)"
@@ -104,8 +100,11 @@ if git -C "$R" cat-file -e "$WORK_COMMIT" 2>/dev/null; then note "a plain clone 
 check "a fetch that asks for run refs brings the ref" git -C "$R" fetch -q origin 'refs/faber/runs/*:refs/faber/runs/*'
 check "the fetched ref is the save" test "$(git -C "$R" rev-parse "$REF" 2>/dev/null)" = "$SAVE1"
 check "the same fetch brought the work commit that no branch holds" git -C "$R" cat-file -e "$WORK_COMMIT"
-check "the state file is read from the ref, with no checkout" sh -c "git -C '$R' show '$REF:$PLAN_DIR/state-$SUFFIX.json' | grep -q '\"events\":3'"
-check "the event log is read from the ref" sh -c "test \"\$(git -C '$R' show '$REF:$PLAN_DIR/$SUFFIX/events.jsonl' | wc -l)\" -eq 3"
+check "the state file is read from the ref, with no checkout" sh -c "git -C '$R' show '$REF:state-$SUFFIX.json' | grep -q '\"events\":3'"
+check "a save holds the three summary files and nothing else" test "$(git -C "$R" ls-tree -r --name-only "$REF")" = "$SUFFIX/events.jsonl
+plan.json
+state-$SUFFIX.json"
+check "the event log is read from the ref" sh -c "test \"\$(git -C '$R' show '$REF:$SUFFIX/events.jsonl' | wc -l)\" -eq 3"
 
 # --- A second save on top is a fast-forward
 SAVE2="$(save "$W" 5)"
