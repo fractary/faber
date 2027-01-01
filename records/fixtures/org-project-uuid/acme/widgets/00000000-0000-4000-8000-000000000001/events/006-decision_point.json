@@ -1,0 +1,8 @@
+{
+  "type": "decision_point",
+  "timestamp": "2028-10-10T07:08:00Z",
+  "run_id": "acme/widgets/00000000-0000-4000-8000-000000000001",
+  "phase": "build",
+  "step": "implement",
+  "message": "Chose a list over a table"
+}

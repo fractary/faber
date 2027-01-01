@@ -1,0 +1,135 @@
+{
+  "record_version": 1,
+  "writer": {
+    "name": "session",
+    "version": "5.3.1"
+  },
+  "run_id": "acme-widgets-7-run-2030-03-04T15-00-00Z",
+  "plan_id": "acme-widgets-7",
+  "work_id": "7",
+  "workflow_id": "widgets-default",
+  "status": "completed",
+  "current_phase": "release",
+  "current_step_id": "create-pr",
+  "phases": {
+    "frame": {
+      "status": "completed",
+      "steps": {
+        "fetch-issue": {
+          "status": "completed",
+          "started_at": "2030-03-04T15:00:01.000Z",
+          "attempts": 1,
+          "result": "success",
+          "completed_at": "2030-03-04T15:00:02.000Z",
+          "duration_ms": 840
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-04T15:00:01.000Z",
+      "completed_at": "2030-03-04T15:00:02.000Z"
+    },
+    "architect": {
+      "status": "completed",
+      "steps": {
+        "write-spec": {
+          "status": "completed",
+          "started_at": "2030-03-04T15:00:03.000Z",
+          "attempts": 1,
+          "result": "success",
+          "completed_at": "2030-03-04T15:03:03.000Z",
+          "duration_ms": 180000,
+          "cost_usd": 0.4125,
+          "tokens_used": {
+            "input": 21000,
+            "output": 3200
+          }
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-04T15:00:03.000Z",
+      "completed_at": "2030-03-04T15:03:03.000Z"
+    },
+    "build": {
+      "status": "completed",
+      "steps": {
+        "implement": {
+          "status": "completed",
+          "started_at": "2030-03-04T15:03:04.000Z",
+          "attempts": 1,
+          "result": "warning",
+          "completed_at": "2030-03-04T15:14:04.000Z",
+          "reason": "no_response_block",
+          "duration_ms": 660000,
+          "cost_usd": 1.8302,
+          "tokens_used": {
+            "input": 96000,
+            "output": 11800
+          }
+        },
+        "commit": {
+          "status": "completed",
+          "started_at": "2030-03-04T15:14:05.000Z",
+          "attempts": 1,
+          "result": "success",
+          "completed_at": "2030-03-04T15:14:06.000Z",
+          "duration_ms": 610
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-04T15:03:04.000Z",
+      "completed_at": "2030-03-04T15:14:06.000Z"
+    },
+    "evaluate": {
+      "status": "completed",
+      "steps": {
+        "test": {
+          "status": "completed",
+          "started_at": "2030-03-04T15:14:07.000Z",
+          "attempts": 1,
+          "result": "failure",
+          "completed_at": "2030-03-04T15:14:49.000Z",
+          "duration_ms": 42000,
+          "error": "Command exited with code 1",
+          "updated_at": "2030-03-04T15:40:00.000Z"
+        },
+        "review": {
+          "status": "completed",
+          "updated_at": "2030-03-04T15:46:00.000Z"
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-04T15:14:07.000Z",
+      "completed_at": "2030-03-04T15:46:10.000Z",
+      "error": "Command exited with code 1"
+    },
+    "release": {
+      "status": "completed",
+      "steps": {
+        "create-pr": {
+          "status": "completed",
+          "updated_at": "2030-03-04T15:48:00.000Z"
+        }
+      },
+      "retry_count": 0,
+      "completed_at": "2030-03-04T15:48:10.000Z"
+    }
+  },
+  "steps_completed": [
+    "frame:fetch-issue",
+    "architect:write-spec",
+    "build:implement",
+    "build:commit",
+    "evaluate:test",
+    "evaluate:review",
+    "release:create-pr"
+  ],
+  "artifacts": {},
+  "started_at": "2030-03-04T15:00:00.000Z",
+  "updated_at": "2030-03-04T15:48:20.000Z",
+  "completed_at": "2030-03-04T15:48:20.000Z",
+  "cost_usd": 2.2427,
+  "tokens_used": {
+    "input": 117000,
+    "output": 15000
+  }
+}

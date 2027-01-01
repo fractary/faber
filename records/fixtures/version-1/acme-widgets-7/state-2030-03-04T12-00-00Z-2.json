@@ -1,0 +1,83 @@
+{
+  "record_version": 1,
+  "writer": {
+    "name": "runner",
+    "version": "2.5.6"
+  },
+  "run_id": "acme-widgets-7-run-2030-03-04T12-00-00Z-2",
+  "plan_id": "acme-widgets-7",
+  "work_id": "7",
+  "workflow_id": "widgets-default",
+  "status": "in_progress",
+  "current_phase": "architect",
+  "current_step_id": "architect:write-spec",
+  "phases": {
+    "frame": {
+      "status": "completed",
+      "steps": {
+        "fetch-issue": {
+          "status": "completed",
+          "started_at": "2030-03-04T12:00:01.000Z",
+          "attempts": 1,
+          "result": "success",
+          "completed_at": "2030-03-04T12:00:02.000Z",
+          "duration_ms": 840
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-04T12:00:01.000Z",
+      "completed_at": "2030-03-04T12:00:02.000Z"
+    },
+    "architect": {
+      "status": "in_progress",
+      "steps": {
+        "write-spec": {
+          "status": "in_progress",
+          "started_at": "2030-03-04T12:00:03.000Z",
+          "attempts": 1
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-04T12:00:03.000Z"
+    },
+    "build": {
+      "status": "pending",
+      "steps": {
+        "implement": {
+          "status": "pending"
+        },
+        "commit": {
+          "status": "pending"
+        }
+      },
+      "retry_count": 0
+    },
+    "evaluate": {
+      "status": "pending",
+      "steps": {
+        "test": {
+          "status": "pending"
+        },
+        "review": {
+          "status": "pending"
+        }
+      },
+      "retry_count": 0
+    },
+    "release": {
+      "status": "pending",
+      "steps": {
+        "create-pr": {
+          "status": "pending"
+        }
+      },
+      "retry_count": 0
+    }
+  },
+  "steps_completed": [
+    "frame:fetch-issue"
+  ],
+  "artifacts": {},
+  "started_at": "2030-03-04T12:00:00.000Z",
+  "updated_at": "2030-03-04T12:00:03.000Z"
+}

@@ -1,67 +1,143 @@
 {
-  "target": "faber-workflow-config-review",
-  "work_id": "158",
-  "issue_number": "158",
-  "workflow_version": "2.1",
-  "config_hash": "a3f5b8c9d2e1",
-  "status": "in_progress",
-  "current_phase": "architect",
-  "current_step": "generate-spec",
-  "current_step_id": "architect:generate-spec",
-  "additional_instructions": "Focus on performance and keep changes minimal",
-  "started_at": "2025-11-19T15:00:00Z",
-  "updated_at": "2025-11-19T15:15:00Z",
+  "record_version": 1,
+  "writer": {
+    "name": "runner",
+    "version": "2.5.6"
+  },
+  "run_id": "acme-widgets-7-run-2030-03-04T13-00-00Z",
+  "plan_id": "acme-widgets-7",
+  "work_id": "7",
+  "workflow_id": "widgets-default",
+  "status": "awaiting_approval",
+  "current_phase": "release",
+  "current_step_id": "release:create-pr",
   "phases": {
     "frame": {
       "status": "completed",
-      "started_at": "2025-11-19T15:00:00Z",
-      "completed_at": "2025-11-19T15:10:00Z",
-      "completed_steps": ["fetch-work", "classify", "setup-env"],
-      "completed_step_ids": ["frame:fetch-work", "frame:classify", "frame:setup-env"],
-      "artifacts": [
-        "branch: feat/158-review-faber-workflow-config"
-      ],
-      "hooks_executed": {
-        "pre": [],
-        "post": []
-      }
+      "steps": {
+        "fetch-issue": {
+          "status": "completed",
+          "started_at": "2030-03-04T13:00:01.000Z",
+          "attempts": 1,
+          "result": "success",
+          "completed_at": "2030-03-04T13:00:02.000Z",
+          "duration_ms": 840
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-04T13:00:01.000Z",
+      "completed_at": "2030-03-04T13:00:02.000Z"
     },
     "architect": {
-      "status": "in_progress",
-      "started_at": "2025-11-19T15:10:00Z",
-      "current_step": "generate-spec",
-      "current_step_id": "architect:generate-spec",
-      "completed_steps": [],
-      "completed_step_ids": [],
-      "artifacts": [],
-      "hooks_executed": {
-        "pre": ["architecture-standards"],
-        "post": []
-      }
+      "status": "completed",
+      "steps": {
+        "write-spec": {
+          "status": "completed",
+          "started_at": "2030-03-04T13:00:03.000Z",
+          "attempts": 1,
+          "result": "success",
+          "completed_at": "2030-03-04T13:03:03.000Z",
+          "duration_ms": 180000,
+          "cost_usd": 0.4125,
+          "tokens_used": {
+            "input": 21000,
+            "output": 3200
+          }
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-04T13:00:03.000Z",
+      "completed_at": "2030-03-04T13:03:03.000Z"
     },
     "build": {
-      "status": "pending"
+      "status": "completed",
+      "steps": {
+        "implement": {
+          "status": "completed",
+          "started_at": "2030-03-04T13:03:04.000Z",
+          "attempts": 1,
+          "result": "warning",
+          "completed_at": "2030-03-04T13:14:04.000Z",
+          "reason": "no_response_block",
+          "duration_ms": 660000,
+          "cost_usd": 1.8302,
+          "tokens_used": {
+            "input": 96000,
+            "output": 11800
+          }
+        },
+        "commit": {
+          "status": "completed",
+          "started_at": "2030-03-04T13:14:05.000Z",
+          "attempts": 1,
+          "result": "success",
+          "completed_at": "2030-03-04T13:14:06.000Z",
+          "duration_ms": 610
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-04T13:03:04.000Z",
+      "completed_at": "2030-03-04T13:14:06.000Z"
     },
     "evaluate": {
-      "status": "pending"
+      "status": "completed",
+      "steps": {
+        "test": {
+          "status": "completed",
+          "started_at": "2030-03-04T13:14:07.000Z",
+          "attempts": 1,
+          "result": "success",
+          "completed_at": "2030-03-04T13:14:49.000Z",
+          "duration_ms": 42000
+        },
+        "review": {
+          "status": "completed",
+          "started_at": "2030-03-04T13:14:50.000Z",
+          "attempts": 1,
+          "result": "success",
+          "completed_at": "2030-03-04T13:17:20.000Z",
+          "duration_ms": 150000,
+          "tokens_used": {
+            "input": 30500,
+            "output": 1900
+          }
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-04T13:14:07.000Z",
+      "completed_at": "2030-03-04T13:17:20.000Z"
     },
     "release": {
-      "status": "pending"
+      "status": "in_progress",
+      "steps": {
+        "create-pr": {
+          "status": "pending"
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-04T13:17:21.000Z"
     }
   },
-  "pending_approvals": [],
-  "errors": [],
-  "retries": {
-    "evaluate": 0
+  "steps_completed": [
+    "frame:fetch-issue",
+    "architect:write-spec",
+    "build:implement",
+    "build:commit",
+    "evaluate:test",
+    "evaluate:review"
+  ],
+  "artifacts": {},
+  "started_at": "2030-03-04T13:00:00.000Z",
+  "updated_at": "2030-03-04T13:17:22.000Z",
+  "awaiting_approval": {
+    "phase": "release",
+    "step_id": "create-pr",
+    "reason": "create-pr is listed in autonomy.require_approval_for",
+    "since": "2030-03-04T13:17:22.000Z"
   },
-  "artifacts": {
-    "branch": "feat/158-review-faber-workflow-config",
-    "spec_path": "/specs/WORK-00158-review-faber-workflow-config.md",
-    "commits": [],
-    "pr_number": null,
-    "pr_url": null
-  },
-  "metadata": {
-    "autonomy_level": "guarded"
+  "cost_usd": 2.2427,
+  "tokens_used": {
+    "input": 147500,
+    "output": 16900
   }
 }

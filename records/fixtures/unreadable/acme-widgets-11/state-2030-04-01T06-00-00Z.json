@@ -1,0 +1,21 @@
+{
+  "record_version": 1,
+  "writer": {
+    "name": "runner",
+    "version": "2.5.6"
+  },
+  "run_id": "acme-widgets-11-run-2030-04-01T06-00-00Z",
+  "plan_id": "acme-widgets-11",
+  "work_id": "11",
+  "workflow_id": "widgets-default",
+  "status": "in_progress",
+  "current_phase": "frame",
+  "current_step_id": "frame:fetch-issue",
+  "phases": {
+    "frame": {
+      "status": "in_progress",
+      "steps": {
+        "fetch-issue": {
+          "status": "in_progress",
+          "started_at": "2030-04-01T06:00:01.000Z",
+          "attem

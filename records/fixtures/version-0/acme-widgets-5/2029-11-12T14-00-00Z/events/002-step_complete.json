@@ -1,0 +1,8 @@
+{
+  "type": "step_complete",
+  "timestamp": "2029-11-12T14:01:00.000Z",
+  "run_id": "acme-widgets-5/2029-11-12T14-00-00Z",
+  "phase": "frame",
+  "step": "fetch-issue",
+  "status": "completed"
+}

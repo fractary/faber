@@ -37,6 +37,7 @@ faber/
 │       ├── faber/         # Python package
 │       ├── tests/         # Python tests
 │       └── pyproject.toml # faber
+├── records/               # Run record contract: schemas and sample records
 ├── specs/                 # Design specifications
 ├── docs/                  # Documentation
 └── package.json           # Monorepo root

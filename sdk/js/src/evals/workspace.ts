@@ -16,8 +16,9 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { execFileSync, spawnSync } from 'child_process';
+import { createHash } from 'crypto';
 import type { ResolvedWorkflow } from '../workflow/resolver.js';
-import { FABER_RUNS_DIR } from '../paths.js';
+import { FABER_RUNS_DIR, PLAN_ID_PATTERN } from '../paths.js';
 import { installGhShim } from './gh-shim.js';
 import type { EvalCheckResult, EvalGrade, EvalPluginVersion, EvalTask } from './types.js';
 
@@ -135,6 +136,18 @@ export function withoutSteps(workflow: ResolvedWorkflow, stepIds: string[]): { w
 }
 
 /**
+ * A task's ID as a part of a plan ID. A task is named after its folder, which
+ * can hold characters a plan ID cannot. Two such names can give the same slug
+ * (`My_Task`, `my-task`), so a changed name gets a hash of the original.
+ */
+function planIdPart(taskId: string): string {
+  if (PLAN_ID_PATTERN.test(taskId)) return taskId;
+  const slug = taskId.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const hash = createHash('sha256').update(taskId).digest('hex').slice(0, 8);
+  return slug ? `${slug}-${hash}` : hash;
+}
+
+/**
  * Write the trial's plan where `workflow-execute` keeps plans, built offline
  * from the resolved workflow: `workflow-plan` calls GitHub and the Anthropic API.
  */
@@ -144,12 +157,15 @@ export function writeTrialPlan(
   trial: number,
   workflow: ResolvedWorkflow,
 ): { planId: string; planPath: string; planDir: string } {
-  const planId = `eval-${task.id}-${trial}`;
+  const planId = `eval-${planIdPart(task.id)}-${trial}`;
   const planDir = path.join(ws.repoDir, ...FABER_RUNS_DIR.split('/'), planId);
   fs.mkdirSync(planDir, { recursive: true });
   const workId = String(task.work_item.number);
   const plan = {
     id: planId,
+    // Made through the SDK, not by the CLI or a planner
+    created_by: 'api',
+    created: new Date().toISOString(),
     source: { work_id: workId, eval_task: task.id, trial },
     items: [{
       work_id: workId,

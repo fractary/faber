@@ -7,6 +7,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { RunStateStore } from '../run-state.js';
 import type { RunPlanInfo, RunState } from '../run-state.js';
+import { getSdkVersion } from '../../version.js';
 
 const PLAN: RunPlanInfo = {
   planId: 'acme-app-42',
@@ -77,6 +78,26 @@ describe('RunStateStore', () => {
       });
     });
 
+    it('names the version of the record and its writer, the runner with the SDK\'s version', () => {
+      const state = readState(RunStateStore.create(planDir, PLAN));
+      expect(state.record_version).toBe(1);
+      expect(state.writer).toEqual({ name: 'runner', version: getSdkVersion() });
+      expect(getSdkVersion()).toMatch(/^\d+\.\d+\.\d+/);
+    });
+
+    it.each(['Acme-1', 'eval-My_Task-1', '../acme', 'acme/1', 'acme--1', '-acme', 'acme.1', ''])(
+      'refuses the plan ID "%s" and writes nothing',
+      (planId) => {
+        expect(() => RunStateStore.create(planDir, { ...PLAN, planId })).toThrow(`Invalid plan ID format: "${planId}"`);
+        expect(fs.readdirSync(planDir)).toEqual([]);
+      }
+    );
+
+    it('records a numeric work ID as a string, and a missing one as null', () => {
+      expect(readState(RunStateStore.create(planDir, { ...PLAN, workId: 42 })).work_id).toBe('42');
+      expect(readState(RunStateStore.create(planDir, { ...PLAN, workId: undefined })).work_id).toBeNull();
+    });
+
     it('records a phase without enabled: true as skipped', () => {
       const store = RunStateStore.create(planDir, {
         planId: 'p',
@@ -114,6 +135,38 @@ describe('RunStateStore', () => {
       const loaded = RunStateStore.load(planDir, created.runId);
       expect(loaded.isStepDone('frame', 'fetch-issue')).toBe(true);
       expect(loaded.state).toEqual(created.state);
+    });
+
+    it('claims neither version nor writer for a run it did not create', () => {
+      const created = RunStateStore.create(planDir, PLAN);
+      const version0 = readState(created);
+      delete version0.record_version;
+      delete version0.writer;
+      fs.writeFileSync(created.statePath, JSON.stringify(version0));
+
+      const resumed = RunStateStore.load(planDir, created.runId);
+      resumed.begin();
+      resumed.startPhase('frame');
+      resumed.startStep('frame', 'fetch-issue');
+      resumed.finishStep('frame', 'fetch-issue', { result: 'success' });
+      resumed.finishPhase('frame');
+      resumed.finish();
+
+      const state = readState(resumed);
+      expect(state.status).toBe('paused');
+      expect(state.phases.frame.status).toBe('completed');
+      expect(state).not.toHaveProperty('record_version');
+      expect(state).not.toHaveProperty('writer');
+    });
+
+    it('keeps the version and the writer of a run that is resumed', () => {
+      const created = RunStateStore.create(planDir, PLAN);
+      const earlier = { ...readState(created), writer: { name: 'runner', version: '0.0.1' } };
+      fs.writeFileSync(created.statePath, JSON.stringify(earlier));
+
+      const resumed = RunStateStore.load(planDir, created.runId);
+      resumed.begin();
+      expect(readState(resumed)).toMatchObject({ record_version: 1, writer: { name: 'runner', version: '0.0.1' } });
     });
 
     it('throws when the run has no state file', () => {

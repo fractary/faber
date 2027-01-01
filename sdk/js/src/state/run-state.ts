@@ -14,7 +14,21 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { RUN_ID_MARKER, parseRunId } from '../paths.js';
+import { RUN_ID_MARKER, assertPlanId, parseRunId } from '../paths.js';
+import { getSdkVersion } from '../version.js';
+
+/** Version of the run record this SDK writes. A minor change adds fields; a new number means a changed meaning */
+const RECORD_VERSION = 1;
+
+/** `writer.name` of a record the runner writes */
+const RUNNER_NAME = 'runner';
+
+/**
+ * A moment in UTC, as ISO 8601
+ * @format date-time
+ * @pattern ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$
+ */
+export type RunTimestamp = string;
 
 /** Overall status of a run */
 export type RunStatus = 'in_progress' | 'paused' | 'awaiting_approval' | 'completed' | 'failed';
@@ -28,8 +42,8 @@ export type RunStepStatus = 'pending' | 'in_progress' | 'completed' | 'failed' |
 /** Persisted state of one step */
 export interface RunStepState {
   status: RunStepStatus;
-  started_at?: string;
-  completed_at?: string;
+  started_at?: RunTimestamp;
+  completed_at?: RunTimestamp;
   /** Number of times the step has been started in this run */
   attempts?: number;
   /** Result status reported by the step's executor */
@@ -44,7 +58,7 @@ export interface RunStepState {
   /** Tokens used by the step's sessions, across all its attempts, when the provider reports them */
   tokens_used?: RunTokens;
   /** When a person approved running this step (approval gates) */
-  approved_at?: string;
+  approved_at?: RunTimestamp;
 }
 
 /** Token counts of one or more sessions */
@@ -60,14 +74,37 @@ export interface RunPhaseState {
   enabled?: boolean;
   steps: Record<string, RunStepState>;
   retry_count: number;
-  started_at?: string;
-  completed_at?: string;
+  started_at?: RunTimestamp;
+  completed_at?: RunTimestamp;
   error?: string;
 }
 
-/** Persisted state of one run of a plan */
+/** What wrote a run's record */
+export interface RunWriter {
+  /** `runner` when the runner's code wrote the record, `session` when an agent session of a plugin run wrote to it */
+  name: string;
+  /** Version of the writer. For the runner, the version of the SDK that created the record; for a session, the plugin's version */
+  version: string;
+}
+
+/**
+ * Persisted state of one run of a plan, as it is read from disk. It may come
+ * from before records had a version, or from another writer.
+ */
 export interface RunState {
+  /** Version of the record. A record without one is version 0: what FABER wrote before version 1 */
+  record_version?: number;
+  /** What wrote the record. A record that names no writer is read as self-reported */
+  writer?: RunWriter;
+  /**
+   * The run, as `{plan_id}-run-{run_suffix}`. The suffix is the time the run was created, in UTC
+   * @pattern ^[a-z0-9]+(-[a-z0-9]+)*-run-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}Z(-[0-9]+)?$
+   */
   run_id: string;
+  /**
+   * The plan the run executes
+   * @pattern ^[a-z0-9]+(-[a-z0-9]+)*$
+   */
   plan_id: string;
   work_id: string | null;
   workflow_id: string | null;
@@ -79,9 +116,9 @@ export interface RunState {
   /** Completed steps, as `{phase}:{step_id}` */
   steps_completed: string[];
   artifacts: Record<string, unknown>;
-  started_at: string;
-  updated_at: string;
-  completed_at?: string;
+  started_at: RunTimestamp;
+  updated_at: RunTimestamp;
+  completed_at?: RunTimestamp;
   error?: string;
   pause_reason?: string;
   /** The step the run is waiting for a person to approve */
@@ -95,6 +132,16 @@ export interface RunState {
   cost_usd?: number;
   /** Tokens used by every session in the run that reported them */
   tokens_used?: RunTokens;
+}
+
+/**
+ * State of a run the runner created: a `RunState` that names its version and
+ * writer. `records/schemas/state.schema.json` is generated from this type: after
+ * a change here, run `npm run generate:schema`.
+ */
+export interface RunRecord extends RunState {
+  record_version: 1;
+  writer: RunWriter;
 }
 
 /** How a step failure was handled: the step ran again, or the run stopped */
@@ -114,7 +161,7 @@ export interface RunFailureRecovery {
   /** retry: the step ran again; stop: the run stopped */
   action: 'retry' | 'stop';
   reason: string;
-  timestamp: string;
+  timestamp: RunTimestamp;
 }
 
 /** A step a run stopped before, until a person approves it */
@@ -123,13 +170,14 @@ export interface RunApprovalWait {
   step_id: string;
   /** Why the step needs approval */
   reason: string;
-  since: string;
+  since: RunTimestamp;
 }
 
 /** Plan information needed to start a run */
 export interface RunPlanInfo {
   planId: string;
-  workId?: string | null;
+  /** A tracker's numeric ID is recorded as a string */
+  workId?: string | number | null;
   workflowId?: string | null;
   /**
    * The plan's resolved workflow phases. A phase whose `enabled` is not true
@@ -204,8 +252,10 @@ export class RunStateStore {
 
   /**
    * Start a new run of the plan whose plan.json is in `planDir`.
+   * @throws Error if the plan's ID is not in FABER's form: readers of the record rely on it
    */
   static create(planDir: string, plan: RunPlanInfo, options: RunStateStoreOptions = {}): RunStateStore {
+    assertPlanId(plan.planId);
     const now = options.now ?? ((): Date => new Date());
     const startedAt = now();
     const baseId = `${plan.planId}${RUN_ID_MARKER}${formatRunSuffix(startedAt)}`;
@@ -229,10 +279,12 @@ export class RunStateStore {
     }
 
     const timestamp = startedAt.toISOString();
-    const state: RunState = {
+    const state: RunRecord = {
+      record_version: RECORD_VERSION,
+      writer: { name: RUNNER_NAME, version: getSdkVersion() },
       run_id: runId,
       plan_id: plan.planId,
-      work_id: plan.workId ?? null,
+      work_id: plan.workId == null ? null : String(plan.workId),
       workflow_id: plan.workflowId ?? null,
       status: 'in_progress',
       current_phase: null,
@@ -250,7 +302,8 @@ export class RunStateStore {
   }
 
   /**
-   * Load an existing run of the plan in `planDir`.
+   * Load an existing run of the plan in `planDir`. A record without a version or
+   * a writer stays without them: the runner did not write all of it.
    * @throws Error if the run's state file does not exist
    */
   static load(planDir: string, runId: string, options: RunStateStoreOptions = {}): RunStateStore {

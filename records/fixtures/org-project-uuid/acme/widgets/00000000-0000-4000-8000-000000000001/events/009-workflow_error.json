@@ -1,0 +1,16 @@
+{
+  "event_id": 9,
+  "type": "workflow_error",
+  "timestamp": "2028-10-10T07:15:00.000Z",
+  "run_id": "acme/widgets/00000000-0000-4000-8000-000000000001",
+  "phase": "build",
+  "step": "implement",
+  "status": "failed",
+  "user": "dev",
+  "source": "mcp-gateway",
+  "error": {
+    "code": "STEP_FAILED",
+    "message": "The implement step did not finish",
+    "recoverable": true
+  }
+}

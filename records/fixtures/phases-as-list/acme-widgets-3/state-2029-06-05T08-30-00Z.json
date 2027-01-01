@@ -1,0 +1,113 @@
+{
+  "run_id": "acme-widgets-3-run-2029-06-05T08-30-00Z",
+  "workflow_id": "widgets-default",
+  "workflow_name": "Widgets default",
+  "status": "completed",
+  "current_phase": "release",
+  "current_step": "create-pr",
+  "phases": [
+    {
+      "name": "frame",
+      "status": "completed",
+      "enabled": true
+    },
+    {
+      "name": "architect",
+      "status": "skipped",
+      "enabled": false
+    },
+    {
+      "name": "build",
+      "status": "completed",
+      "enabled": true,
+      "max_retries": 0,
+      "retry_count": 0
+    },
+    {
+      "name": "evaluate",
+      "status": "completed",
+      "enabled": true,
+      "max_retries": 3,
+      "retry_count": 1
+    },
+    {
+      "name": "release",
+      "status": "completed",
+      "enabled": true,
+      "autonomy_gate": "before"
+    }
+  ],
+  "steps": [
+    {
+      "step_id": "fetch-issue",
+      "phase": "frame",
+      "status": "success",
+      "message": "Fetched work item 3",
+      "event_id": 4,
+      "completed_at": "2029-06-05T08:31:00Z"
+    },
+    {
+      "step_id": "implement",
+      "phase": "build",
+      "status": "success",
+      "message": "Added the colour filter",
+      "event_id": 8,
+      "completed_at": "2029-06-05T08:52:00Z"
+    },
+    {
+      "step_id": "test",
+      "phase": "evaluate",
+      "status": "failure",
+      "message": "1 test failed",
+      "event_id": 11,
+      "completed_at": "2029-06-05T08:54:00Z",
+      "error": "The filter keeps hidden widgets"
+    },
+    {
+      "step_id": "test",
+      "phase": "evaluate",
+      "status": "success",
+      "message": "All tests pass",
+      "event_id": 14,
+      "completed_at": "2029-06-05T09:03:00Z"
+    },
+    {
+      "step_id": "create-pr",
+      "phase": "release",
+      "status": "warning",
+      "message": "Pull request created without reviewers",
+      "event_id": 18,
+      "completed_at": "2029-06-05T09:08:00Z"
+    }
+  ],
+  "last_event_id": 20,
+  "work_id": "3",
+  "work_items": [
+    {
+      "work_id": "3",
+      "target": "issue-3",
+      "title": "Filter widgets by colour"
+    }
+  ],
+  "branch": "feat/3",
+  "sessions": {
+    "current_session_id": null,
+    "total_sessions": 1,
+    "session_history": [
+      {
+        "session_id": "session-a",
+        "started_at": "2029-06-05T08:30:00Z",
+        "ended_at": "2029-06-05T09:09:00Z",
+        "phases_completed": [
+          "frame",
+          "build",
+          "evaluate",
+          "release"
+        ]
+      }
+    ]
+  },
+  "started_at": "2029-06-05T08:30:00Z",
+  "updated_at": "2029-06-05T09:09:00Z",
+  "completed_at": "2029-06-05T09:09:00Z"
+}

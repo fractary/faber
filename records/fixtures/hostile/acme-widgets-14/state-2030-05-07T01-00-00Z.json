@@ -1,0 +1,38 @@
+{
+  "record_version": 1,
+  "writer": {
+    "name": "runner",
+    "version": "2.5.6"
+  },
+  "run_id": "../../../Acme-Widgets-run-2030-05-07T01-00-00Z",
+  "plan_id": "../../../Acme-Widgets",
+  "work_id": "14",
+  "workflow_id": "widgets-default",
+  "status": "failed",
+  "current_phase": "frame",
+  "current_step_id": "frame:fetch-issue",
+  "phases": {
+    "frame": {
+      "status": "failed",
+      "steps": {
+        "fetch-issue": {
+          "status": "failed",
+          "started_at": "2030-05-07T01:00:01.000Z",
+          "attempts": 1,
+          "result": "failure",
+          "completed_at": "2030-05-07T01:00:02.000Z",
+          "duration_ms": 900,
+          "error": "Command exited with code 1"
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-05-07T01:00:01.000Z",
+      "error": "Command exited with code 1"
+    }
+  },
+  "steps_completed": [],
+  "artifacts": {},
+  "started_at": "2030-05-07T01:00:00.000Z",
+  "updated_at": "2030-05-07T01:00:03.000Z",
+  "error": "Step frame:fetch-issue failed: Command exited with code 1"
+}

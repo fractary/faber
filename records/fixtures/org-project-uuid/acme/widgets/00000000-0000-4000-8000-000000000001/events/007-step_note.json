@@ -1,0 +1,9 @@
+{
+  "event_id": 7,
+  "type": "step_note",
+  "timestamp": "2028-10-10T07:10:00Z",
+  "run_id": "acme/widgets/00000000-0000-4000-8000-000000000001",
+  "phase": "build",
+  "step": "implement",
+  "message": "Half of the change is done"
+}

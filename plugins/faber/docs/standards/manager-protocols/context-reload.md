@@ -779,4 +779,4 @@ To ensure correct implementation, validate:
   - `plugins/faber/skills/fractary-faber-session-manager/docs/save-protocol.md` - Session save protocol
 - **Schemas**:
   - `plugins/faber/config/workflow.schema.json` - Artifact configuration schema
-  - `plugins/faber/config/state.schema.json` - Session and metadata schema
+  - `plugins/faber/config/state.schema.json` - State file schema. It describes version 1, which CLI runs write, and is a copy of `records/schemas/state.schema.json`. It does not list `sessions` and `context_metadata`: a state file may hold them as additional properties

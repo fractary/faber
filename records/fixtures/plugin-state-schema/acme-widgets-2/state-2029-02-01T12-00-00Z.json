@@ -1,0 +1,154 @@
+{
+  "target": "widget-labels",
+  "work_id": "2",
+  "issue_number": "2",
+  "workflow_version": "2.1",
+  "config_hash": "0000000000ab",
+  "status": "in_progress",
+  "current_phase": "build",
+  "current_step": "implement",
+  "current_step_id": "build:implement",
+  "additional_instructions": "Keep the change small",
+  "started_at": "2029-02-01T12:00:00Z",
+  "updated_at": "2029-02-01T12:31:00Z",
+  "last_event_id": 9,
+  "phases": {
+    "frame": {
+      "status": "completed",
+      "started_at": "2029-02-01T12:00:00Z",
+      "completed_at": "2029-02-01T12:04:00Z",
+      "artifacts": [
+        "branch: feat/2"
+      ],
+      "step_events": {
+        "frame:fetch-work": 3,
+        "frame:classify": 5
+      },
+      "hooks_executed": {
+        "pre": [],
+        "post": []
+      },
+      "completed_steps": [
+        "fetch-work",
+        "classify"
+      ],
+      "completed_step_ids": [
+        "frame:fetch-work",
+        "frame:classify"
+      ]
+    },
+    "architect": {
+      "status": "completed",
+      "started_at": "2029-02-01T12:04:00Z",
+      "completed_at": "2029-02-01T12:20:00Z",
+      "artifacts": [
+        "spec: specs/widget-labels.md"
+      ],
+      "step_events": {
+        "architect:generate-spec": 8
+      },
+      "hooks_executed": {
+        "pre": [
+          "architecture-standards"
+        ],
+        "post": []
+      },
+      "completed_steps": [
+        "generate-spec"
+      ],
+      "completed_step_ids": [
+        "architect:generate-spec"
+      ]
+    },
+    "build": {
+      "status": "in_progress",
+      "started_at": "2029-02-01T12:20:00Z",
+      "current_step": "implement",
+      "current_step_id": "build:implement",
+      "completed_steps": [],
+      "completed_step_ids": []
+    },
+    "evaluate": {
+      "status": "pending"
+    },
+    "release": {
+      "status": "pending"
+    }
+  },
+  "pending_approvals": [
+    {
+      "phase": "release",
+      "reason": "Release needs a person",
+      "requested_at": "2029-02-01T12:31:00Z"
+    }
+  ],
+  "errors": [
+    {
+      "phase": "build",
+      "step": "implement",
+      "error": "The label file was missing",
+      "timestamp": "2029-02-01T12:25:00Z"
+    }
+  ],
+  "retries": {
+    "build": 1,
+    "evaluate": 0
+  },
+  "artifacts": {
+    "branch": "feat/2",
+    "spec_path": "specs/widget-labels.md",
+    "commits": [
+      "0000000000000000000000000000000000000002"
+    ]
+  },
+  "metadata": {
+    "autonomy_level": "guarded",
+    "manager_skill": "faber-manager"
+  },
+  "sessions": {
+    "current_session_id": "session-a",
+    "total_sessions": 1,
+    "session_history": [
+      {
+        "session_id": "session-a",
+        "started_at": "2029-02-01T12:00:00Z",
+        "environment": {
+          "hostname": "build-machine",
+          "platform": "linux",
+          "cwd": "/work/widgets"
+        }
+      }
+    ]
+  },
+  "continuation_note": {
+    "saved_at": "2029-02-01T12:31:00Z",
+    "saved_by": "hook:pre-compact",
+    "trigger": "compaction",
+    "phase": "build",
+    "step": "implement",
+    "step_id": "build:implement",
+    "git_state": {
+      "commit": "0000000",
+      "branch": "feat/2",
+      "has_uncommitted": true
+    }
+  },
+  "context_metadata": {
+    "reload_count": 0,
+    "compaction_events": [
+      {
+        "detected_at": "2029-02-01T12:30:00Z",
+        "phase": "build",
+        "step": "implement",
+        "action_taken": "none"
+      }
+    ]
+  },
+  "worktree": {
+    "path": "../widgets-2",
+    "created_by": "fractary-faber",
+    "created_at": "2029-02-01T11:59:00Z",
+    "auto_cleanup": true,
+    "branch": "feat/2"
+  }
+}
