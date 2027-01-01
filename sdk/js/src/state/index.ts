@@ -9,6 +9,9 @@ export { SessionManager } from './session.js';
 export { RunStateStore } from './run-state.js';
 export type {
   RunState,
+  RunRecord,
+  RunWriter,
+  RunTimestamp,
   RunStatus,
   RunPhaseState,
   RunPhaseStatus,
