@@ -344,7 +344,9 @@ FABER v2.1 introduces a required `id` field for step identification. This enable
 | `skill` | Conditional | Skill to invoke |
 | `role` | No | `maker` (default) produces work; `validator` judges it and must return a FABER response block. In CLI-native execution a validator without a valid block fails ([RESPONSE-FORMAT.md](./RESPONSE-FORMAT.md)) |
 
-*For backward compatibility, `name` is accepted as identifier if `id` is missing. New workflows should use explicit `id` fields.
+*For backward compatibility, `name` is accepted as identifier if `id` is missing. New workflows should use explicit `id` fields. CLI planning (`workflow-plan`) needs an `id`, and does not accept `name` in its place.
+
+An `id` starts with a lower-case letter and holds only lower-case letters, digits and hyphens, such as `run-tests`. The CLI refuses to plan or run a workflow with any other.
 
 #### Uniqueness Requirement
 

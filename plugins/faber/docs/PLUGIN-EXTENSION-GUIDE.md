@@ -71,7 +71,7 @@ A pack workflow extends core and adds its steps:
 }
 ```
 
-- **Steps** have an `id` that is unique across the merged workflow, a `name` and a `prompt`. They may add `role`, `result_handling` and runtime fields. The old `skill` and `command` step fields are deprecated. Every field is listed in [WORKFLOW-STEP-REFERENCE.md](./WORKFLOW-STEP-REFERENCE.md).
+- **Steps** have an `id` that is unique across the merged workflow (lower-case letters, digits and hyphens, starting with a letter), a `name` and a `prompt`. They may add `role`, `result_handling` and runtime fields. The old `skill` and `command` step fields are deprecated. Every field is listed in [WORKFLOW-STEP-REFERENCE.md](./WORKFLOW-STEP-REFERENCE.md).
 - **Inheritance:** a phase runs its `pre_steps`, then its main `steps`, then its `post_steps`.
   - `pre_steps` from every workflow in the chain run, the root's first.
   - `post_steps` from every workflow run, the child's first.
