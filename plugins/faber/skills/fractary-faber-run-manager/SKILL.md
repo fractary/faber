@@ -320,6 +320,8 @@ Consolidate event files to JSONL for archival.
 - `run_id` (required): Run to consolidate
 - `output` (optional): Output path (default: events.jsonl in run dir)
 
+A run that `workflow-execute` started has its own `events.jsonl`, written by code with `source: "runner"`. Never replace that file. The gateway's consolidation tool refuses to.
+
 **Returns:**
 ```json
 {

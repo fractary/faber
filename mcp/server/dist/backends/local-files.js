@@ -485,6 +485,24 @@ export class LocalFilesBackend {
         };
     }
     /**
+     * Whether a log has a line that the runner's code wrote (`source: "runner"`)
+     */
+    holdsRunnerLines(file) {
+        if (!fs.existsSync(file))
+            return false;
+        return fs
+            .readFileSync(file, "utf-8")
+            .split("\n")
+            .some((line) => {
+            try {
+                return JSON.parse(line)?.source === "runner";
+            }
+            catch {
+                return false;
+            }
+        });
+    }
+    /**
      * Consolidate events to JSONL format using streaming
      * Avoids loading all events into memory
      */
@@ -503,6 +521,10 @@ export class LocalFilesBackend {
             return createConsolidateError(runId, "Run not found");
         }
         const outputPath = path.join(runDir, "events.jsonl");
+        // A plan-scoped run keeps the runner's own log at this path
+        if (this.holdsRunnerLines(outputPath)) {
+            return createConsolidateError(runId, "events.jsonl holds lines the runner wrote, and is not replaced. The files in events/ are unchanged");
+        }
         const tempPath = `${outputPath}.${crypto.randomBytes(8).toString("hex")}`;
         let eventCount = 0;
         try {

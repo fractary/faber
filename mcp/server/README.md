@@ -290,7 +290,7 @@ Query and list workflow runs.
 
 #### fractary_faber_events_consolidate
 
-Export events to JSONL format.
+Export events to JSONL format. A run that `workflow-execute` started has an `events.jsonl` of its own, which the runner wrote (`source: "runner"`). The tool returns an error for such a run and leaves the file as it is.
 
 **Parameters:**
 | Name | Type | Required | Description |
