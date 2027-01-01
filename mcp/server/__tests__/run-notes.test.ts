@@ -285,6 +285,41 @@ describe("a run whose log the runner writes", () => {
       expect(result).toMatchObject({ status: "success", event_id: name.includes("001") ? 2 : 1 });
       expect(fs.lstatSync(result.event_path).isFile()).toBe(true);
     }, 60_000);
+
+  describe("and whose state file", () => {
+    let state: string;
+    const SESSION = '{"status":"in_progress","writer":{"name":"session","version":"1.0.0"}}';
+
+    beforeEach(() => {
+      state = path.join(runs, PLAN, "state-2030-03-04T10-00-00Z.json");
+    });
+
+    it.each([
+      ["names the runner", '{"writer":{"name":"runner","version":"1.0.0"}}'],
+      ["names no writer", '{"status":"in_progress"}'],
+      ["has another spelling", '{"writer":{"name":"Session"}}'],
+      ["has a list as the name", '{"writer":{"name":["session"]}}'],
+      ["is null", "null"],
+      ["is not JSON", SESSION.slice(0, -1)],
+      ["is missing", undefined],
+    ])("%s gets a note", async (_label, content) => {
+      if (content !== undefined) fs.writeFileSync(state, content);
+      expect(await emit()).toMatchObject({ status: "success", event_path: path.join(notes, "001-warning.json") });
+      if (content !== undefined) expect(fs.readFileSync(state, "utf-8")).toBe(content);
+    });
+
+    it("is a link to one that names a session gets a note", async () => {
+      fs.writeFileSync(path.join(root, "other.json"), SESSION);
+      fs.symlinkSync(path.join(root, "other.json"), state);
+      expect(await emit()).toMatchObject({ status: "success", event_path: path.join(notes, "001-warning.json") });
+    });
+
+    it("is a named pipe gets a note, without waiting", async () => {
+      execFileSync("mkfifo", [state]);
+      const [result] = await emitInProcess();
+      expect(result).toMatchObject({ status: "success", event_path: path.join(notes, "001-warning.json") });
+    }, 60_000);
+  });
 });
 
 describe("the source of an event", () => {

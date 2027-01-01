@@ -1,5 +1,5 @@
 /**
- * Step notes of a run whose event log the runner writes
+ * Step notes of a run that the runner records
  *
  * A note is what a session says about such a run. It can hold anything, a secret
  * too, and a commit step may stage everything, so it goes to the run's local detail,
@@ -77,7 +77,7 @@ function openPlain(file, flags) {
         const opened = fs.fstatSync(fd);
         const named = fs.lstatSync(file);
         if (!opened.isFile() || opened.ino !== named.ino || opened.dev !== named.dev || fs.realpathSync(file) !== file) {
-            throw new Error("a file in the run's detail/ folder is not a plain file of that folder");
+            throw new Error("a file of the run is not a plain file of its folder");
         }
         return fd;
     }
@@ -86,12 +86,17 @@ function openPlain(file, flags) {
         throw err;
     }
 }
-/** The text of a small plain file. Undefined when there is none that can be read */
-function readPlain(file) {
+/** Longest text of the detail folder's own files, the ignore rule and the counter */
+const MAX_OWN_TEXT = 64;
+/**
+ * The text of a plain file, named by its real path. Undefined when there is none that can
+ * be read, or when it is longer than `maxSize` bytes
+ */
+export function readPlain(file, maxSize = Infinity) {
     let fd;
     try {
         fd = openPlain(file, O_RDONLY);
-        return fs.fstatSync(fd).size <= 64 ? fs.readFileSync(fd, "utf-8") : undefined;
+        return fs.fstatSync(fd).size <= maxSize ? fs.readFileSync(fd, "utf-8") : undefined;
     }
     catch {
         return undefined;
@@ -146,7 +151,7 @@ function makePlainFolder(dir) {
 /** See that the detail folder ignores itself, and put the rule back when it does not */
 function keepIgnored(detailDir) {
     const file = path.join(detailDir, IGNORE_FILE);
-    if (/^\*(\r?\n)*$/.test(readPlain(file) ?? ""))
+    if (/^\*(\r?\n)*$/.test(readPlain(file, MAX_OWN_TEXT) ?? ""))
         return;
     // A rename replaces anything but a folder
     if (statusOf(file)?.isDirectory())
@@ -162,7 +167,7 @@ function takenNumbers(notesDir, except) {
 }
 /** The number that the counter says is next */
 function readCounter(notesDir) {
-    const content = readPlain(path.join(notesDir, COUNTER_FILE))?.trim() ?? "";
+    const content = readPlain(path.join(notesDir, COUNTER_FILE), MAX_OWN_TEXT)?.trim() ?? "";
     return /^\d{1,12}$/.test(content) ? Math.max(Number(content), 1) : 1;
 }
 /**

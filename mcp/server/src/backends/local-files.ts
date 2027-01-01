@@ -2,8 +2,8 @@
  * Local Files Backend for FABER Event Gateway
  *
  * Stores events as individual JSON files in the run's events directory. What a
- * session says about a run whose log the runner writes is a note in the run's local
- * detail instead (run-notes.ts).
+ * session says about a run that the runner records is a note in the run's local detail
+ * instead (run-notes.ts).
  * Uses atomic file operations for concurrent access safety.
  */
 
@@ -22,7 +22,7 @@ import {
   RunState,
   RunSummary,
 } from "../types.js";
-import { writeNote } from "./run-notes.js";
+import { readPlain, writeNote } from "./run-notes.js";
 
 /**
  * Maximum retry attempts for atomic operations
@@ -31,6 +31,8 @@ const MAX_RETRIES = 10;
 const RETRY_DELAY_MS = 50;
 /** Source of the events that the runner's code writes (sdk/js/src/state/run-events.ts) */
 const RUNNER_SOURCE = "runner";
+/** Name of the writer in the state file of a run that an agent session records, or took over from the runner */
+const SESSION_WRITER = "session";
 
 /**
  * Error result factories for type-safe error handling
@@ -288,8 +290,8 @@ export class LocalFilesBackend {
   }
 
   /**
-   * Emit a workflow event: a note when the runner writes the run's log, else a file
-   * in the run's events directory
+   * Emit a workflow event: a note when the runner records the run, else a file in the
+   * run's events directory
    */
   async emitEvent(eventData: Partial<FaberEvent>): Promise<EmitEventResult> {
     const { run_id } = eventData;
@@ -369,7 +371,7 @@ export class LocalFilesBackend {
       ...(eventData.error && { error: eventData.error }),
     });
 
-    // The plugin's scripts read events/ of a run that a session records itself
+    // The plugin's scripts read events/ of a run that a session records, or took over
     if (this.isRecordedByRunner(runDir)) {
       return this.emitNote(runDir, run_id, type, buildEvent);
     }
@@ -683,14 +685,29 @@ export class LocalFilesBackend {
   }
 
   /**
-   * Whether the runner writes a run's event log. A log that is not a plain file, or
-   * cannot be read, is not known to be the runner's
+   * Whether the runner records a run: its event log holds the runner's lines, and no
+   * session took the run over. A log that is not a plain file, or cannot be read, is not
+   * known to be the runner's
    */
   private isRecordedByRunner(runDir: string): boolean {
     const log = path.join(runDir, "events.jsonl");
     try {
       // To read a named pipe would wait for ever
-      return fs.statSync(log).isFile() && this.holdsRunnerLines(log);
+      return fs.statSync(log).isFile() && this.holdsRunnerLines(log) && !this.isTakenOver(runDir);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Whether the state file of a plan-scoped run, {plan-id}/state-{run-suffix}.json, names
+   * a session as its writer. One that cannot be read as a plain JSON file does not
+   */
+  private isTakenOver(runDir: string): boolean {
+    try {
+      const planDir = fs.realpathSync(path.dirname(runDir));
+      const state = readPlain(path.join(planDir, `state-${path.basename(runDir)}.json`));
+      return state !== undefined && JSON.parse(state)?.writer?.name === SESSION_WRITER;
     } catch {
       return false;
     }

@@ -2,8 +2,8 @@
  * Local Files Backend for FABER Event Gateway
  *
  * Stores events as individual JSON files in the run's events directory. What a
- * session says about a run whose log the runner writes is a note in the run's local
- * detail instead (run-notes.ts).
+ * session says about a run that the runner records is a note in the run's local detail
+ * instead (run-notes.ts).
  * Uses atomic file operations for concurrent access safety.
  */
 import { ConsolidateResult, EmitEventResult, FaberEvent, GetRunResult, ListRunsResult } from "../types.js";
@@ -55,8 +55,8 @@ export declare class LocalFilesBackend {
      */
     private emitNote;
     /**
-     * Emit a workflow event: a note when the runner writes the run's log, else a file
-     * in the run's events directory
+     * Emit a workflow event: a note when the runner records the run, else a file in the
+     * run's events directory
      */
     emitEvent(eventData: Partial<FaberEvent>): Promise<EmitEventResult>;
     /**
@@ -89,10 +89,16 @@ export declare class LocalFilesBackend {
      */
     private holdsRunnerLines;
     /**
-     * Whether the runner writes a run's event log. A log that is not a plain file, or
-     * cannot be read, is not known to be the runner's
+     * Whether the runner records a run: its event log holds the runner's lines, and no
+     * session took the run over. A log that is not a plain file, or cannot be read, is not
+     * known to be the runner's
      */
     private isRecordedByRunner;
+    /**
+     * Whether the state file of a plan-scoped run, {plan-id}/state-{run-suffix}.json, names
+     * a session as its writer. One that cannot be read as a plain JSON file does not
+     */
+    private isTakenOver;
     /**
      * Consolidate events to JSONL format using streaming
      * Avoids loading all events into memory

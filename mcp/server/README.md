@@ -225,8 +225,8 @@ Clean up old completed/failed workflow state files.
 
 Emit a workflow event to a FABER run. The tool decides for each run where it writes:
 
-- **A run that a session records itself**, such as a run of the plugin: the event is `events/{NNN}-{type}.json` in the run's folder. `last_event_id` and `updated_at` of the folder's `state.json` are updated, when there is one. The `events/` folder must exist.
-- **A run that `workflow-execute` records**, whose `events.jsonl` holds a line with `source: "runner"`: the event is a note, `detail/notes/{NNN}-{type}.json` in the run's folder.
+- **A run that a session records itself**, such as a run of the plugin, or one that a session took over from `workflow-execute`: the event is `events/{NNN}-{type}.json` in the run's folder. `last_event_id` and `updated_at` of the folder's `state.json` are updated, when there is one. The `events/` folder must exist.
+- **A run that `workflow-execute` records**, whose `events.jsonl` holds a line with `source: "runner"`: the event is a note, `detail/notes/{NNN}-{type}.json` in the run's folder. A run whose state file, `{plan-id}/state-{run-suffix}.json`, says `writer.name: "session"` was taken over, and gets no notes. A state file that is missing, is a link or is not JSON does not say so.
 
 The result has the same fields in both cases. `event_path` names the file.
 

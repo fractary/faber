@@ -33,7 +33,7 @@ export function createEventTools(backend: LocalFilesBackend): ToolDefinition[] {
     {
       name: 'fractary_faber_event_emit',
       description:
-        'Emit a workflow event to a FABER run. In a run that a session records itself, it is written to events/ of the run. ' +
+        'Emit a workflow event to a FABER run. In a run that a session records itself or took over, it is written to events/ of the run. ' +
         'In a run that workflow-execute records, it is a note in detail/notes/, which git ignores and which decides no status.',
       inputSchema: {
         type: 'object',
