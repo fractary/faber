@@ -14,7 +14,9 @@
  * state file may keep it.
  *
  * The only other text is names: of a phase, a step, an on_failure handler and the
- * workflow. They are the workflow's own, as the state file has them. A step's ID
+ * workflow. They are the workflow's own, as the state file has them. The facts of a
+ * run and its steps name more, such as a model, a plugin or who approved: each is a
+ * token of a fixed form (run-facts.ts). A step's ID
  * is written as it is, because a reader finds the step in the state file by it. A
  * new run is refused when one is not in the form of STEP_ID_PATTERN (paths.ts), but
  * a run from before that check is resumed with the IDs it has.
@@ -22,6 +24,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import type { RunFactField, RunFacts, RunStepFacts, RunStepLoaded } from './run-facts.js';
 import type { RunStatus, RunTokens, RunWriter } from './run-state.js';
 import type { FaberPhase } from '../types.js';
 
@@ -75,7 +78,9 @@ export type RunWarningCode =
   /** Steps run with `bypassPermissions`. `steps` counts them */
   | 'permissions_bypassed'
   /** Lines before this one can be missing: the event log could not be written for a time */
-  | 'events_not_written';
+  | 'events_not_written'
+  /** A fact was left out, because its value is not in the form the record allows. `field` names it */
+  | 'fact_not_written';
 
 /** Why a step, a phase or a run failed */
 export type RunErrorCode =
@@ -113,17 +118,21 @@ export interface RunEventError {
 }
 
 /** Facts of an event. Costs and tokens have the state file's names, and are absent when none was reported */
-export interface RunEventMetadata {
+export interface RunEventMetadata extends RunFacts, Partial<RunStepFacts> {
   /** Version of the run's state file, 0 when it names none */
   record_version?: number;
   /** What writes these lines, which can be another version than the one that created the record */
   writer?: RunWriter;
   /** Null when the run names no workflow, or its name is not shaped like an ID */
   workflow_id?: string | null;
+  /** Version of the SDK that runs the steps */
+  sdk_version?: string | null;
   /** The step's attempt, counted across resumes as in the state file. For `step_retry`, the one that will run */
   attempt?: number;
   result?: 'success' | 'warning' | 'failure';
   decided_by?: RunStepDecidedBy;
+  /** What the step's harness reported that it loaded. Absent when it reported nothing */
+  loaded?: RunStepLoaded;
   exit_code?: number;
   cost_usd?: number;
   tokens_used?: RunTokens;
@@ -144,6 +153,8 @@ export interface RunEventMetadata {
   code?: RunWarningCode;
   /** Number of steps a warning is about */
   steps?: number;
+  /** The field that `fact_not_written` is about */
+  field?: RunFactField;
 }
 
 /** One line of a run's events.jsonl, as the runner writes it */
@@ -156,6 +167,8 @@ export interface RunEvent {
   phase?: string;
   step?: string;
   status?: 'started' | 'completed' | 'failed' | 'skipped' | 'pending';
+  /** Who approved a step, on `approval_granted` only. A label, not proof */
+  user?: string;
   source: typeof RUNNER_SOURCE;
   duration_ms?: number;
   metadata?: RunEventMetadata;
@@ -239,10 +252,10 @@ export class RunEventLog {
   }
 
   private line(event: RunEventInput, id: number, timestamp: string): string {
-    const { type, phase, step, status, duration_ms, metadata, error } = event;
+    const { type, phase, step, status, user, duration_ms, metadata, error } = event;
     // Fields that are undefined are left out of the line
     const line: RunEvent = {
-      event_id: id, type, timestamp, run_id: this.runId, phase, step, status, source: RUNNER_SOURCE, duration_ms, metadata, error,
+      event_id: id, type, timestamp, run_id: this.runId, phase, step, status, user, source: RUNNER_SOURCE, duration_ms, metadata, error,
     };
     return JSON.stringify(line);
   }

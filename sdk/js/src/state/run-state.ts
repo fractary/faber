@@ -21,6 +21,8 @@ import * as path from 'path';
 import { RUN_ID_MARKER, STEP_ID_FORM, assertPlanId, findInvalidStepIds, parseRunId } from '../paths.js';
 import { getSdkVersion } from '../version.js';
 import { RunEventLog, WORKFLOW_ID_FORM, handlerId, isEventPhase, runEventError, workflowIdForEvent } from './run-events.js';
+import { writableLoaded, writableRunFacts, writableStepFacts, writableUser } from './run-facts.js';
+import type { RunFactField, RunFacts, RunStepFacts, RunStepLoaded } from './run-facts.js';
 import type {
   RunApprovalReason,
   RunErrorCode,
@@ -52,9 +54,78 @@ export type RunPhaseStatus = 'pending' | 'in_progress' | 'completed' | 'failed' 
 /** Status of a step within a run */
 export type RunStepStatus = 'pending' | 'in_progress' | 'completed' | 'failed' | 'skipped';
 
+/** What a step does: a maker produces work, a validator judges it */
+export type RunStepRole = 'maker' | 'validator';
+
+/** How a step runs: in an agent's session, or as a shell command */
+export type RunStepKind = 'agent' | 'shell';
+
+/** What an agent step runs in */
+export type RunHarness = 'claude-code' | 'opencode' | 'codex' | 'api';
+
+/**
+ * The SHA-256 of a file or a value
+ * @pattern ^sha256:[0-9a-f]{64}$
+ */
+export type RunHash = string;
+
+/** The slash command or skill a step's prompt starts with */
+export interface RunGivenCommand {
+  /**
+   * Its name without the slash, alone or as `{plugin}:{name}`
+   * @pattern ^([a-z][a-z0-9-]{0,99}:)?[a-z][a-z0-9-]{0,99}$
+   */
+  name: string;
+  /** Hash of its file. Null when the runner did not find the file */
+  hash: RunHash | null;
+}
+
+/** A file the runner names for a step's session */
+export interface RunContextFile {
+  /**
+   * Its path, relative to the root the run executes in. Null when it is outside the root, or its path is not in the form
+   * @pattern ^\.?[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}(/\.?[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}){0,19}$
+   */
+  path: string | null;
+  /** What the file is, when it has no path here: the settings file of the whole run */
+  name?: 'run_settings';
+  /** Hash of its content when the attempt started. Null when it could not be read */
+  hash: RunHash | null;
+}
+
+/** What an agent step was given, as far as the runner can name it. A harness loads more by itself */
+export interface RunStepGiven {
+  /** Null when the prompt starts with no slash command, or with one whose name is not in the form */
+  command: RunGivenCommand | null;
+  /** Null when the runner can name none: the session may still have loaded files */
+  context_files: RunContextFile[] | null;
+}
+
 /** Persisted state of one step */
 export interface RunStepState {
   status: RunStepStatus;
+  /** What the step does. This and the facts up to `given` are those of the latest attempt */
+  role?: RunStepRole;
+  kind?: RunStepKind;
+  /** Absent for a shell step. Null when it is not one of the harnesses */
+  harness?: RunHarness | null;
+  /**
+   * The executor that ran the step, or `command` for a shell step
+   * @pattern ^[a-z][a-z0-9-]{0,63}$
+   */
+  provider?: string | null;
+  /**
+   * The model the session was asked to use. Absent for a shell step. Null when it is not known
+   * @pattern ^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}(@([0-9]{8}|default|latest))?(\[[a-z0-9]{1,8}\])?$
+   */
+  model?: string | null;
+  /**
+   * The session's ID, when the runner gave it one
+   * @pattern ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+   */
+  session_id?: string;
+  /** Absent for a shell step */
+  given?: RunStepGiven;
   started_at?: RunTimestamp;
   completed_at?: RunTimestamp;
   /** Number of times the step has been started in this run */
@@ -72,6 +143,11 @@ export interface RunStepState {
   tokens_used?: RunTokens;
   /** When a person approved running this step (approval gates) */
   approved_at?: RunTimestamp;
+  /**
+   * The operating-system user who gave that approval. A label, not proof. Absent when the project leaves it out
+   * @pattern ^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$
+   */
+  approved_by?: string;
 }
 
 /** Token counts of one or more sessions */
@@ -213,6 +289,10 @@ export interface RunStepOutcome {
   decided_by?: RunStepDecidedBy;
   /** Exit code of a shell command step. It is in the attempt's event only */
   exit_code?: number;
+  /** What the step's harness reported that it loaded. It is in the attempt's event only */
+  loaded?: RunStepLoaded;
+  /** Fields of `loaded` that had a value which was left out */
+  facts_not_written?: RunFactField[];
 }
 
 export interface RunStateStoreOptions {
@@ -223,6 +303,9 @@ export interface RunStateStoreOptions {
 const STATE_FILE_PREFIX = 'state-';
 const STATE_FILE_EXTENSION = '.json';
 const EVENTS_FILE = 'events.jsonl';
+
+/** The fields of a step that say what ran its latest attempt */
+const STEP_FACTS = ['role', 'kind', 'harness', 'provider', 'model', 'session_id', 'given'] as const satisfies ReadonlyArray<keyof RunStepFacts>;
 
 /** Format a run suffix: UTC timestamp `YYYY-MM-DDTHH-MM-SSZ` */
 function formatRunSuffix(date: Date): string {
@@ -292,6 +375,12 @@ function addUsage(
   }
 }
 
+/** Collects the fields whose value is left out of one line */
+function leftOutFields(before: RunFactField[] = []): { fields: Set<RunFactField>; add: (field: RunFactField) => void } {
+  const fields = new Set(before);
+  return { fields, add: (field) => void fields.add(field) };
+}
+
 /** The code for why a step attempt failed. Its `error` can quote the step, so it is not used */
 function stepErrorCode(outcome: RunStepOutcome): RunErrorCode {
   switch (outcome.decided_by) {
@@ -314,6 +403,9 @@ function stepErrorCode(outcome: RunStepOutcome): RunErrorCode {
  */
 export class RunStateStore {
   private readonly events: RunEventLog;
+  /** Fields that a warning has named since this store was made */
+  private readonly fieldsNotWritten = new Set<RunFactField>();
+  private onFactLeftOut?: (field: RunFactField) => void;
 
   private constructor(
     private readonly filePath: string,
@@ -469,6 +561,11 @@ export class RunStateStore {
     this.events.onWriteFailure = callback;
   }
 
+  /** Set what is called once for each field whose value is left out of the record. The log has a warning for it too */
+  onFactNotWritten(callback: (field: RunFactField) => void): void {
+    this.onFactLeftOut = callback;
+  }
+
   /** A copy of the current state */
   get state(): RunState {
     return JSON.parse(JSON.stringify(this.data)) as RunState;
@@ -484,8 +581,9 @@ export class RunStateStore {
 
   /**
    * Mark the run as executing, when it starts and when it resumes.
+   * The event log gets `facts`. What they do not say is null there: not known.
    */
-  begin(): void {
+  begin(facts: RunFacts = {}): void {
     this.data.status = 'in_progress';
     delete this.data.completed_at;
     delete this.data.error;
@@ -495,6 +593,7 @@ export class RunStateStore {
 
     const resumed = this.begun;
     this.begun = true;
+    const leftOut = leftOutFields();
     this.emit({
       type: resumed ? 'workflow_resumed' : 'workflow_start',
       status: 'started',
@@ -502,8 +601,10 @@ export class RunStateStore {
         record_version: this.data.record_version ?? 0,
         writer: { name: RUNNER_NAME, version: getSdkVersion() },
         workflow_id: workflowIdForEvent(this.data.workflow_id),
+        ...writableRunFacts({ ...facts, sdk_version: getSdkVersion() }, leftOut.add),
       },
     });
+    this.warnLeftOut(leftOut.fields);
     if (resumed) return;
     // The phases that are disabled were recorded as skipped when the run was created
     for (const [name, phase] of Object.entries(this.data.phases)) {
@@ -539,13 +640,21 @@ export class RunStateStore {
   }
 
   /**
-   * Record that a person approved running a step.
+   * Record that a person approved running a step, and who, when `approvedBy` names them.
+   * The name is a label, not proof.
    */
-  approveStep(phase: string, stepId: string): void {
+  approveStep(phase: string, stepId: string, approvedBy?: string): void {
     const approvedAt = this.timestamp();
-    this.step(phase, stepId).approved_at = approvedAt;
+    const leftOut = leftOutFields();
+    const user = writableUser(approvedBy, leftOut.add) ?? undefined;
+    const step = this.step(phase, stepId);
+    step.approved_at = approvedAt;
+    // An earlier approval of the step can have named someone else
+    delete step.approved_by;
+    if (user !== undefined) step.approved_by = user;
     this.save();
-    this.emit({ type: 'approval_granted', phase, step: stepId, status: 'completed' }, approvedAt);
+    this.emit({ type: 'approval_granted', phase, step: stepId, status: 'completed', user }, approvedAt);
+    this.warnLeftOut(leftOut.fields, phase, stepId);
   }
 
   /**
@@ -640,8 +749,11 @@ export class RunStateStore {
     return this.data.phases[phase]?.steps[stepId]?.attempts ?? 0;
   }
 
-  startStep(phase: string, stepId: string): void {
+  /** Record that an attempt of a step starts, with what is known of it */
+  startStep(phase: string, stepId: string, facts?: RunStepFacts): void {
     const step = this.step(phase, stepId);
+    const leftOut = leftOutFields();
+    const written = facts && writableStepFacts(facts, leftOut.add);
     step.status = 'in_progress';
     step.started_at = this.timestamp();
     step.attempts = (step.attempts ?? 0) + 1;
@@ -650,10 +762,14 @@ export class RunStateStore {
     delete step.error;
     delete step.reason;
     delete step.duration_ms;
+    // The facts are those of this attempt
+    for (const fact of STEP_FACTS) delete step[fact];
+    Object.assign(step, written);
     this.data.current_phase = phase;
     this.data.current_step_id = `${phase}:${stepId}`;
     this.save();
-    this.emit({ type: 'step_start', phase, step: stepId, status: 'started', metadata: { attempt: step.attempts } }, step.started_at);
+    this.emit({ type: 'step_start', phase, step: stepId, status: 'started', metadata: { attempt: step.attempts, ...written } }, step.started_at);
+    this.warnLeftOut(leftOut.fields, phase, stepId);
   }
 
   /**
@@ -665,6 +781,8 @@ export class RunStateStore {
     const duration = amount(outcome.duration_ms);
     const exitCode = wholeNumber(outcome.exit_code);
     const spent = usage(outcome.cost_usd, outcome.tokens_used);
+    const leftOut = leftOutFields(outcome.facts_not_written);
+    const loaded = outcome.loaded && writableLoaded(outcome.loaded, leftOut.add);
     step.result = outcome.result;
     step.completed_at = this.timestamp();
     if (outcome.reason) step.reason = outcome.reason;
@@ -696,9 +814,11 @@ export class RunStateStore {
         decided_by: outcome.decided_by,
         exit_code: exitCode,
         ...spent,
+        loaded,
       },
       ...(failed && { error: runEventError(stepErrorCode(outcome), exitCode) }),
     }, step.completed_at);
+    this.warnLeftOut(leftOut.fields, phase, stepId);
   }
 
   /**
@@ -776,6 +896,16 @@ export class RunStateStore {
   /** Record a warning in the event log: what it is about, and the number of steps it is about, if it has one */
   recordWarning(code: RunWarningCode, steps?: number): void {
     this.emit({ type: 'warning', metadata: { code, steps } }, this.timestamp());
+  }
+
+  /** Warn about the fields whose value was left out, each once. The warning names the first step it happened on */
+  private warnLeftOut(fields: Iterable<RunFactField>, phase?: string, step?: string): void {
+    for (const field of fields) {
+      if (this.fieldsNotWritten.has(field)) continue;
+      this.fieldsNotWritten.add(field);
+      this.emit({ type: 'warning', phase, step, metadata: { code: 'fact_not_written', field } });
+      this.onFactLeftOut?.(field);
+    }
   }
 
   /** Steps first, as a plugin run records a phase it skips */

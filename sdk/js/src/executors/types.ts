@@ -9,6 +9,7 @@
 
 import type { StepResponse, StepResponseReason } from './step-response.js';
 import type { RunStepDecidedBy } from '../state/run-events.js';
+import type { RunFactField, RunStepLoaded } from '../state/run-facts.js';
 
 // ============================================================================
 // Step Executor Configuration
@@ -173,6 +174,12 @@ export interface ExecutorResult {
   /** How the status was decided. `applyStepResponse` sets it */
   decided_by?: RunStepDecidedBy;
 
+  /** What the step's harness reported that it loaded, for the run's record. It names no folder */
+  loaded?: RunStepLoaded;
+
+  /** Fields of `loaded` that had a value which the record does not allow, so it was left out */
+  facts_not_written?: RunFactField[];
+
   /** Problems found when checking the response block against the FABER response schema */
   response_issues?: string[];
 }
@@ -180,6 +187,24 @@ export interface ExecutorResult {
 // ============================================================================
 // Executor Interface
 // ============================================================================
+
+/** A file the runner hands to a session, or points its harness to */
+export interface SessionFile {
+  /** Its absolute path */
+  file: string;
+  /** What the record calls it when it is outside the run's root */
+  name?: 'run_settings';
+}
+
+/** What an executor can say about a step's session before it starts */
+export interface SessionDescription {
+  /** The model the session will be asked to use, with the executor's default when none is set */
+  model?: string;
+  /** Whether the session takes the ID in the context's `sessionId` */
+  acceptsSessionId?: boolean;
+  /** The files the session gets because of an option the executor sets. Absent when it can name none */
+  files?: SessionFile[];
+}
 
 /**
  * The Executor interface that all providers implement.
@@ -205,6 +230,13 @@ export interface Executor {
     context: ExecutionContext,
     config: StepExecutorConfig,
   ): Promise<ExecutorResult>;
+
+  /**
+   * Say what `execute` will use for the same context and config, for the run's
+   * record. An executor without it still runs steps: the record then says that
+   * the model and the files are not known.
+   */
+  describeSession?(context: ExecutionContext, config: StepExecutorConfig): SessionDescription;
 
   /**
    * Validate that the executor can run with the given config.

@@ -15,10 +15,11 @@ import { WorkflowExecutor } from '../workflow-executor.js';
 import type { WorkflowExecuteOptions, WorkflowExecuteResult } from '../workflow-executor.js';
 import { ExecutorRegistry } from '../registry.js';
 import { setAgentSdkLoader } from '../providers/claude-agent.js';
+import type { ExecutorResult } from '../types.js';
 import { RunStateStore } from '../../state/run-state.js';
 import { getSdkVersion } from '../../version.js';
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
+/* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-return */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const MARKER = 'purple-walrus';
@@ -285,12 +286,42 @@ describe('the facts in the record of a run', () => {
       expect(ofType(runState, 'step_complete').at(-1).metadata).not.toHaveProperty('loaded');
     });
 
+    it('of a step on a plain API say that it got no files, and name the model that is really asked for', async () => {
+      const key = process.env.ANTHROPIC_API_KEY;
+      delete process.env.ANTHROPIC_API_KEY;
+      try {
+        workflow.phases.build.steps[0] = { id: 'code', name: 'Code', prompt: 'Summarize it', harness: 'api' };
+        const runState = newRun();
+        await run(runState);
+        const { metadata } = ofType(runState, 'step_start')[0];
+        expect(metadata).toMatchObject({ kind: 'agent', harness: 'api', provider: 'claude', given: { command: null, context_files: [] } });
+        // Without a key the executor stops before it calls the API
+        expect(metadata.model).toMatch(/^claude-/);
+        expect(metadata).not.toHaveProperty('session_id');
+        expect(savedStep(runState)).not.toHaveProperty('session_id');
+      } finally {
+        if (key !== undefined) process.env.ANTHROPIC_API_KEY = key;
+      }
+    });
+
+    it('do not keep what an earlier attempt said', async () => {
+      const agentStep = workflow.phases.build.steps[0];
+      statuses = ['failure'];
+      const runState = newRun();
+      await run(runState);
+      expect(savedStep(runState)).toHaveProperty('session_id');
+      workflow.phases.build.steps[0] = { ...agentStep, prompt: '!true' };
+      await run(RunStateStore.load(planDir, runState.runId));
+      const { attempts, kind, harness, model, session_id, given } = savedStep(runState);
+      expect({ attempts, kind, harness, model, session_id, given }).toEqual({ attempts: 2, kind: 'shell' });
+    });
+
     it('name an executor that says nothing of its sessions, and leave the rest unknown', async () => {
       const registry = new ExecutorRegistry();
       registry.register('claude-agent', () => ({
         provider: 'claude-agent',
-        execute: () => Promise.resolve({ output: '{"status":"success","message":"m"}', status: 'success', metadata: { provider: 'x', duration_ms: 1 } }),
-        validate: () => Promise.resolve({ valid: true }),
+        execute: (): Promise<ExecutorResult> => Promise.resolve({ output: '{"status":"success","message":"m"}', status: 'success', metadata: { provider: 'x', duration_ms: 1 } }),
+        validate: (): Promise<{ valid: boolean }> => Promise.resolve({ valid: true }),
       }));
       const runState = newRun();
       await new WorkflowExecutor(registry).execute(workflow, { workId: '7', workingDirectory: root, runState });

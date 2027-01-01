@@ -92,10 +92,13 @@ describe('the state schema generator', () => {
       export interface RunRecord extends Base {
         id: string; level: Level; code: 1 | 2; flag?: boolean; note: string | null;
         list: Level[]; map: Record<string, unknown>;
+        level_or_none: Level | null; list_or_none: string[] | null;
+        /** @pattern ^a$ */
+        token: string | null;
       }
     `);
     const schema = JSON.parse(stdout);
-    expect(schema.required).toEqual(['id', 'n', 'level', 'code', 'note', 'list', 'map']);
+    expect(schema.required).toEqual(['id', 'n', 'level', 'code', 'note', 'list', 'map', 'level_or_none', 'list_or_none', 'token']);
     expect(schema.properties).toEqual({
       // Narrowed by RunRecord: the description stays, the pattern goes with the type it was on
       id: { description: 'An ID', type: 'string' },
@@ -106,6 +109,9 @@ describe('the state schema generator', () => {
       note: { type: ['string', 'null'] },
       list: { type: 'array', items: { $ref: '#/definitions/Level' } },
       map: { type: 'object', additionalProperties: {} },
+      level_or_none: { anyOf: [{ $ref: '#/definitions/Level' }, { type: 'null' }] },
+      list_or_none: { anyOf: [{ type: 'array', items: { type: 'string' } }, { type: 'null' }] },
+      token: { type: ['string', 'null'], pattern: '^a$' },
     });
     expect(schema.definitions).toEqual({ Level: { type: 'string', enum: ['low', 'high'] } });
   });
@@ -119,6 +125,8 @@ describe('the state schema generator', () => {
     ['an index signature', '[key: string]: string'],
     ['a JSDoc tag it does not know', '/** @minimum 1 */ when: number'],
     ['a pattern on a number', '/** @pattern ^1 */ when: number'],
+    ['a pattern on a list or null', '/** @pattern ^1 */ when: string[] | null'],
+    ['a mixed union with null', 'when: string | number | null'],
   ])('stops at %s', (_what, member) => {
     const { status, stdout, stderr } = generateFrom(`export interface RunRecord {\n  ${member};\n}`);
     expect(status).toBe(1);

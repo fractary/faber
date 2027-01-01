@@ -210,6 +210,49 @@
         "status": {
           "$ref": "#/definitions/RunStepStatus"
         },
+        "role": {
+          "description": "What the step does. This and the facts up to `given` are those of the latest attempt",
+          "$ref": "#/definitions/RunStepRole"
+        },
+        "kind": {
+          "$ref": "#/definitions/RunStepKind"
+        },
+        "harness": {
+          "description": "Absent for a shell step. Null when it is not one of the harnesses",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RunHarness"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provider": {
+          "description": "The executor that ran the step, or `command` for a shell step",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-z][a-z0-9-]{0,63}$"
+        },
+        "model": {
+          "description": "The model the session was asked to use. Absent for a shell step. Null when it is not known",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}(@([0-9]{8}|default|latest))?(\\[[a-z0-9]{1,8}\\])?$"
+        },
+        "session_id": {
+          "description": "The session's ID, when the runner gave it one",
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "given": {
+          "description": "Absent for a shell step",
+          "$ref": "#/definitions/RunStepGiven"
+        },
         "started_at": {
           "$ref": "#/definitions/RunTimestamp"
         },
@@ -251,6 +294,11 @@
         "approved_at": {
           "description": "When a person approved running this step (approval gates)",
           "$ref": "#/definitions/RunTimestamp"
+        },
+        "approved_by": {
+          "description": "The operating-system user who gave that approval. A label, not proof. Absent when the project leaves it out",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$"
         }
       }
     },
@@ -264,6 +312,134 @@
         "failed",
         "skipped"
       ]
+    },
+    "RunStepRole": {
+      "description": "What a step does: a maker produces work, a validator judges it",
+      "type": "string",
+      "enum": [
+        "maker",
+        "validator"
+      ]
+    },
+    "RunStepKind": {
+      "description": "How a step runs: in an agent's session, or as a shell command",
+      "type": "string",
+      "enum": [
+        "agent",
+        "shell"
+      ]
+    },
+    "RunHarness": {
+      "description": "What an agent step runs in",
+      "type": "string",
+      "enum": [
+        "claude-code",
+        "opencode",
+        "codex",
+        "api"
+      ]
+    },
+    "RunStepGiven": {
+      "description": "What an agent step was given, as far as the runner can name it. A harness loads more by itself",
+      "type": "object",
+      "required": [
+        "command",
+        "context_files"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "command": {
+          "description": "Null when the prompt starts with no slash command, or with one whose name is not in the form",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RunGivenCommand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "context_files": {
+          "description": "Null when the runner can name none: the session may still have loaded files",
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/RunContextFile"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "RunGivenCommand": {
+      "description": "The slash command or skill a step's prompt starts with",
+      "type": "object",
+      "required": [
+        "name",
+        "hash"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "name": {
+          "description": "Its name without the slash, alone or as `{plugin}:{name}`",
+          "type": "string",
+          "pattern": "^([a-z][a-z0-9-]{0,99}:)?[a-z][a-z0-9-]{0,99}$"
+        },
+        "hash": {
+          "description": "Hash of its file. Null when the runner did not find the file",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RunHash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "RunHash": {
+      "description": "The SHA-256 of a file or a value",
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "RunContextFile": {
+      "description": "A file the runner names for a step's session",
+      "type": "object",
+      "required": [
+        "path",
+        "hash"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "path": {
+          "description": "Its path, relative to the root the run executes in. Null when it is outside the root, or its path is not in the form",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\.?[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}(/\\.?[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}){0,19}$"
+        },
+        "name": {
+          "description": "What the file is, when it has no path here: the settings file of the whole run",
+          "const": "run_settings"
+        },
+        "hash": {
+          "description": "Hash of its content when the attempt started. Null when it could not be read",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RunHash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
     },
     "RunTimestamp": {
       "description": "A moment in UTC, as ISO 8601",

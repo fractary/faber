@@ -14,11 +14,16 @@ import type {
   Executor,
   ExecutorResult,
   ExecutionContext,
+  SessionDescription,
   StepExecutorConfig,
 } from '../types.js';
 
 export class HttpExecutor implements Executor {
   readonly provider = 'http';
+
+  describeSession(_context: ExecutionContext, config: StepExecutorConfig): SessionDescription {
+    return { model: config.model, files: [] };
+  }
 
   async execute(
     prompt: string,

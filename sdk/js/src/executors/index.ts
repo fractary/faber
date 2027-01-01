@@ -19,6 +19,8 @@ export type {
   ExecutorResult,
   Executor,
   ExecutorFactory,
+  SessionDescription,
+  SessionFile,
   HarnessType,
   StepRuntimeConfig,
   StepWorkflowMetadata,

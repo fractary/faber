@@ -175,6 +175,9 @@ describe('the record of a run', () => {
     ]);
     expect(events[0].metadata).toEqual({
       record_version: 1, writer: { name: 'runner', version: SDK_VERSION }, workflow_id: 'completes',
+      // run-facts.esm.test.ts checks these
+      sdk_version: SDK_VERSION, cli_version: expect.any(String), plugins: null,
+      inheritance_chain: ['completes'], workflow_hash: expect.any(String),
     });
     expect(events[6]).toMatchObject({ metadata: { attempt: 1 }, timestamp: state.phases.build.steps.compile.started_at });
     expect(events[7]).toEqual({
@@ -292,7 +295,7 @@ describe('the record of a run', () => {
       'workflow_complete completed',
     ]);
     expect(events[failed.length].metadata).toEqual(events[0].metadata);
-    expect(events[failed.length + 2].metadata).toEqual({ attempt: 2 });
+    expect(events[failed.length + 2].metadata).toEqual({ attempt: 2, role: 'maker', kind: 'shell', provider: 'command' });
   });
 
   it('continues the event log after its last line was cut off', async () => {

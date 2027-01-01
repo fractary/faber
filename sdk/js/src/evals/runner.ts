@@ -46,6 +46,8 @@ export interface EvalRunOptions {
   outputDir?: string;
   /** Keep the trials' workspaces instead of deleting them */
   keepWorkspaces?: boolean;
+  /** Version of the CLI for the trials' run records, when it is the caller */
+  cliVersion?: string;
   onTrialStart?: (task: EvalTask, trial: number) => void;
   onTrialEnd?: (result: EvalTrialResult) => void;
   onWarning?: (message: string) => void;
@@ -128,6 +130,7 @@ async function runTrial(
           defaults: runWorkflow.defaults,
           phase_defaults: runWorkflow.phase_defaults,
           autonomy: runWorkflow.autonomy,
+          inheritance_chain: runWorkflow.inheritance_chain,
         },
         {
           workId,
@@ -137,6 +140,7 @@ async function runTrial(
           planId: plan.planId,
           planPath: plan.planPath,
           branch: trialWs.branch,
+          cliVersion: options.cliVersion,
           runState: state,
           plugins: task.plugins,
           settings: task.settings,

@@ -13,6 +13,7 @@ import type {
   Executor,
   ExecutorResult,
   ExecutionContext,
+  SessionDescription,
   StepExecutorConfig,
 } from '../types.js';
 
@@ -21,13 +22,17 @@ const DEFAULT_MAX_TOKENS = 4096;
 export class OpenAICompatibleExecutor implements Executor {
   readonly provider = 'openai-compatible';
 
+  describeSession(_context: ExecutionContext, config: StepExecutorConfig): SessionDescription {
+    return { model: config.model || 'default', files: [] };
+  }
+
   async execute(
     prompt: string,
     context: ExecutionContext,
     config: StepExecutorConfig,
   ): Promise<ExecutorResult> {
     const startTime = Date.now();
-    const model = config.model || 'default';
+    const { model } = this.describeSession(context, config);
     const maxTokens = config.max_tokens || DEFAULT_MAX_TOKENS;
     const baseUrl = config.base_url;
 

@@ -13,6 +13,7 @@ import {
   loadSpecConfig,
   loadLogConfig,
   loadStateConfig,
+  loadFaberPluginConfig,
   findProjectRoot,
 } from '../config.js';
 import { ConfigInitializer } from '../config/initializer.js';
@@ -457,6 +458,33 @@ describe('Config Loading Functions', () => {
 
       const loaded = loadFaberConfig(testDir);
       expect(loaded?.repo.owner).toBe('new-owner');
+    });
+  });
+
+  describe('faber.runs.approver_name', () => {
+    const load = (faber: Record<string, unknown>): unknown => {
+      const file = path.join(testDir, '.fractary', 'config.yaml');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ version: '2.0', faber }));
+      return loadFaberPluginConfig(testDir).runs?.approver_name;
+    };
+    const workflows = { path: '.fractary/faber/workflows', default: 'default' };
+    const legacy = { workflow: { default: 'default', config_path: '.fractary/faber/workflows' } };
+
+    it('is true when nothing sets it', () => {
+      expect(loadFaberPluginConfig(testDir, { allowMissing: true }).runs?.approver_name).toBe(true);
+      expect(load({ workflows })).toBe(true);
+      expect(load({ workflows, runs: { path: 'runs' } })).toBe(true);
+    });
+
+    it('can be turned off, also beside settings of the old format', () => {
+      expect(load({ workflows, runs: { approver_name: false } })).toBe(false);
+      expect(load({ ...legacy, runs: { approver_name: false } })).toBe(false);
+    });
+
+    it('never counts as on when it is no boolean', () => {
+      expect(() => load({ workflows, runs: { approver_name: 'no' } })).toThrow(ConfigValidationError);
+      expect(load({ ...legacy, runs: { approver_name: 'no' } })).toBe(false);
     });
   });
 });
