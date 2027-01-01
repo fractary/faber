@@ -58,8 +58,10 @@ describe('the event log of an execution', () => {
     return new WorkflowExecutor(registry).execute(workflow, { workId: '42', workingDirectory: planDir, runState, ...options });
   };
 
+  /** Every line but the one that ends each stop, which says what was archived (detail-archive.test.ts) */
   const events = (runState: RunStateStore): RunEvent[] =>
-    fs.readFileSync(runState.eventsPath, 'utf-8').trimEnd().split('\n').map((line) => JSON.parse(line) as RunEvent);
+    fs.readFileSync(runState.eventsPath, 'utf-8').trimEnd().split('\n').map((line) => JSON.parse(line) as RunEvent)
+      .filter((event) => !event.metadata?.detail_archive);
 
   /** Each event as `type phase:step status code`, after the first `skip` lines and without the phases skipped at the start */
   const transitions = (runState: RunStateStore, skip = 0): string[] =>

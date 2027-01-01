@@ -42,6 +42,7 @@ describe('the form of a fact', () => {
     ['model', ['claude-sonnet-5', 'gpt-4o', 'claude-opus-4-8[1m]', 'us.anthropic.claude-sonnet-5-v1:0', 'claude-haiku-4-5@20251001', 'llama3.1:8b']],
     ['session', ['00000000-0000-4000-8000-000000000001']],
     ['path', ['CLAUDE.md', '.claude/settings.json', 'evals/suite/trial-settings.json']],
+    ['storage', ['run-detail', 'run_detail', 's3', 'a'.repeat(64)]],
     ['user', ['jdoe', 'jane.doe', 'ci_runner', 'root', '_svc']],
   ])('of the kind %s takes what it is for', (kind, values) => {
     expect(values.filter((value) => !FACT_FORMS[kind].test(value))).toEqual([]);
@@ -55,6 +56,7 @@ describe('the form of a fact', () => {
     ['skill', ['a:b:c', 'apps/web:deploy', ':a']],
     ['model', ['meta/llama-3', 'a'.repeat(101)]],
     ['path', ['/CLAUDE.md', 'a/../b', '..', '.', './a', 'a//b', 'a/']],
+    ['storage', ['Run-Detail', '-a', 'a.b', 's3://bucket', 'a'.repeat(65)]],
     ['user', ['ACME\\jdoe', '-rf', 'a'.repeat(65)]],
   ])('of the kind %s does not take what only looks like it', (kind, values) => {
     expect(values.filter((value) => FACT_FORMS[kind].test(value))).toEqual([]);
@@ -83,13 +85,14 @@ describe('the schemas in records/', () => {
       session: metadata.session_id.pattern,
       path: given.context_files.items.properties.path.pattern,
       user: runner.then.properties.user.pattern,
+      storage: metadata.detail_archive.properties.storage.pattern,
     }).toEqual(Object.fromEntries((Object.keys(FACT_FORMS) as Array<keyof typeof FACT_FORMS>).map((kind) => [kind, source(kind)])));
   });
 
   it('ask for the same forms in a state file', () => {
     const step = state.RunStepState.properties;
-    expect([step.provider, step.model, step.session_id, step.approved_by, state.RunHash, state.RunGivenCommand.properties.name, state.RunContextFile.properties.path]
-      .map(({ pattern }) => pattern)).toEqual((['provider', 'model', 'session', 'user', 'hash', 'command', 'path'] as const).map(source));
+    expect([step.provider, step.model, step.session_id, step.approved_by, state.RunStepDetail.properties.storage, state.RunHash, state.RunGivenCommand.properties.name, state.RunContextFile.properties.path]
+      .map(({ pattern }) => pattern)).toEqual((['provider', 'model', 'session', 'user', 'storage', 'hash', 'command', 'path'] as const).map(source));
   });
 
   it('have the same limits for lists', () => {
@@ -98,6 +101,7 @@ describe('the schemas in records/', () => {
       skills: metadata.loaded.properties.skills.maxItems,
       inheritance_chain: metadata.inheritance_chain.maxItems,
       context_files: metadata.given.properties.context_files.maxItems,
+      attempts: metadata.detail_archive.properties.attempts.maxItems,
     }).toEqual(FACT_LIMITS);
   });
 

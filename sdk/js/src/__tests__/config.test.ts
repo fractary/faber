@@ -487,4 +487,28 @@ describe('Config Loading Functions', () => {
       expect(load({ ...legacy, runs: { approver_name: 'no' } })).toBe(false);
     });
   });
+
+  describe('faber.runs.detail_archive', () => {
+    const load = (faber: Record<string, unknown>): unknown => {
+      const file = path.join(testDir, '.fractary', 'config.yaml');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ version: '2.0', faber }));
+      return loadFaberPluginConfig(testDir).runs?.detail_archive;
+    };
+    const workflows = { path: '.fractary/faber/workflows', default: 'default' };
+    const legacy = { workflow: { default: 'default', config_path: '.fractary/faber/workflows' } };
+
+    it('is absent when nothing sets it', () => {
+      expect(loadFaberPluginConfig(testDir, { allowMissing: true }).runs).not.toHaveProperty('detail_archive');
+      expect(load({ workflows })).toBeUndefined();
+      expect(load({ ...legacy })).toBeUndefined();
+    });
+
+    it('is a name, also beside settings of the old format', () => {
+      expect(load({ workflows, runs: { detail_archive: 'run-detail' } })).toBe('run-detail');
+      expect(load({ ...legacy, runs: { detail_archive: 'run-detail' } })).toBe('run-detail');
+      expect(() => load({ workflows, runs: { detail_archive: 7 } })).toThrow(ConfigValidationError);
+      expect(load({ ...legacy, runs: { detail_archive: 7 } })).toBeUndefined();
+    });
+  });
 });

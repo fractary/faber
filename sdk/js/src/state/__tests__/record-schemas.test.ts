@@ -11,6 +11,7 @@ import * as path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { PLAN_ID_PATTERN, STEP_ID_PATTERN, parseRunId } from '../../paths.js';
+import { FACT_FORMS, FACT_LIMITS, RUN_FACT_FIELDS } from '../run-facts.js';
 
 // ESM-compatible __dirname (this package is "type": "module").
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -176,6 +177,31 @@ describe('the event schema', () => {
     const types = [...union.matchAll(/'([^']+)'/g)].map((match) => match[1]);
     expect(types).toContain('warning');
     expect(readJson('records/schemas/event.schema.json').properties.type.enum).toEqual(expect.arrayContaining(types));
+  });
+
+  /** The values of a union of strings that run-events.ts declares */
+  function unionValues(name: string): string[] {
+    const source = read('sdk/js/src/state/run-events.ts').replace(/\/\*\*[\s\S]*?\*\//g, '');
+    const body = new RegExp(`export type ${name} =([^;]*);`).exec(source)?.[1];
+    if (!body) throw new Error(`run-events.ts has no type ${name}`);
+    return [...body.matchAll(/'([^']+)'/g)].map((match) => match[1]);
+  }
+
+  it('lists every warning code, reason and field of a runner line', () => {
+    const { properties } = readJson('records/schemas/event.schema.json').then.properties.metadata;
+    expect(properties.code.enum).toEqual(unionValues('RunWarningCode'));
+    expect(properties.reason.enum).toEqual([...unionValues('RunRetryReason'), ...unionValues('RunArchiveReason')]);
+    expect(properties.field.enum).toEqual([...RUN_FACT_FIELDS]);
+  });
+
+  it('holds what was archived to the forms of the SDK, as the state schema does', () => {
+    const { detail_archive: archive } = readJson('records/schemas/event.schema.json').then.properties.metadata.properties;
+    expect(archive.properties.storage.pattern).toBe(FACT_FORMS.storage.source);
+    expect(archive.properties.attempts.maxItems).toBe(FACT_LIMITS.attempts);
+    expect(archive.properties.attempts.items.properties.step.pattern).toBe(STEP_ID_PATTERN.source);
+    const { RunStepDetail } = readJson('records/schemas/state.schema.json').definitions;
+    expect(RunStepDetail.required).toEqual(['archived', 'storage']);
+    expect(RunStepDetail.properties.storage.pattern).toBe(FACT_FORMS.storage.source);
   });
 
   /** The body of an interface that the gateway's types.ts declares */
