@@ -20,7 +20,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { RUN_ID_MARKER, assertPlanId, parseRunId } from '../paths.js';
 import { getSdkVersion } from '../version.js';
-import { RunEventLog, handlerId, runEventError } from './run-events.js';
+import { RunEventLog, handlerId, isEventPhase, runEventError, workflowIdForEvent } from './run-events.js';
 import type {
   RunApprovalReason,
   RunErrorCode,
@@ -237,30 +237,59 @@ function byStartedAtDesc(a: RunState, b: RunState): number {
   return (b.started_at ?? '').localeCompare(a.started_at ?? '');
 }
 
+// Providers copy numbers from the responses they get, unchecked, and the record is
+// committed. So each number is checked here, where it is written: one that is not
+// real was not reported. Then it is absent, and never zero, null or text.
+
+/** A cost or a duration */
+function amount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/** A whole number. An exit code can be negative */
+function wholeNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
+}
+
+/**
+ * A token count. Its two sides are one fact: with only one of them, the count was
+ * not reported, because the other would have to be made up, here or in a total.
+ */
+function tokenCount(value: unknown): RunTokens | undefined {
+  const { input, output } = (value ?? {}) as { input?: unknown; output?: unknown };
+  const counts = { input: wholeNumber(input), output: wholeNumber(output) };
+  if (counts.input === undefined || counts.output === undefined || counts.input < 0 || counts.output < 0) return undefined;
+  return { input: counts.input, output: counts.output };
+}
+
+/** Cost and tokens of a session, or their totals: only what was reported */
+function usage(costUsd: unknown, tokens: unknown): { cost_usd?: number; tokens_used?: RunTokens } {
+  const cost = amount(costUsd);
+  const count = tokenCount(tokens);
+  return { ...(cost !== undefined && { cost_usd: cost }), ...(count && { tokens_used: count }) };
+}
+
 /** Add a session's cost and tokens to a step's or a run's totals */
 function addUsage(
   totals: { cost_usd?: number; tokens_used?: RunTokens },
-  costUsd: number | undefined,
-  tokens: RunTokens | undefined
+  { cost_usd: cost, tokens_used: tokens }: ReturnType<typeof usage>
 ): void {
-  if (costUsd !== undefined) {
+  // Totals in a state file from before the numbers were checked can be bad too
+  const before = usage(totals.cost_usd, totals.tokens_used);
+  if (before.cost_usd === undefined) delete totals.cost_usd;
+  if (before.tokens_used === undefined) delete totals.tokens_used;
+  if (cost !== undefined) {
     // Rounded to a millionth of a dollar, so sums of floats stay readable
-    totals.cost_usd = Math.round(((totals.cost_usd ?? 0) + costUsd) * 1e6) / 1e6;
+    const sum = Math.round(((before.cost_usd ?? 0) + cost) * 1e6) / 1e6;
+    // JSON has no infinite number
+    if (Number.isFinite(sum)) totals.cost_usd = sum;
   }
   if (tokens) {
     totals.tokens_used = {
-      input: (totals.tokens_used?.input ?? 0) + tokens.input,
-      output: (totals.tokens_used?.output ?? 0) + tokens.output,
+      input: (before.tokens_used?.input ?? 0) + tokens.input,
+      output: (before.tokens_used?.output ?? 0) + tokens.output,
     };
   }
-}
-
-/** Cost and tokens for an event: only the numbers, and only what was reported */
-function usage(costUsd: number | undefined, tokens: RunTokens | undefined): Pick<RunEventMetadata, 'cost_usd' | 'tokens_used'> {
-  return {
-    ...(costUsd !== undefined && { cost_usd: costUsd }),
-    ...(tokens && { tokens_used: { input: tokens.input, output: tokens.output } }),
-  };
 }
 
 /** The code for why a step attempt failed. Its `error` can quote the step, so it is not used */
@@ -463,7 +492,7 @@ export class RunStateStore {
       metadata: {
         record_version: this.data.record_version ?? 0,
         writer: { name: RUNNER_NAME, version: getSdkVersion() },
-        workflow_id: this.data.workflow_id ?? null,
+        workflow_id: workflowIdForEvent(this.data.workflow_id),
       },
     });
     if (resumed) return;
@@ -533,14 +562,19 @@ export class RunStateStore {
       phaseState.retry_count = (phaseState.retry_count ?? 0) + 1;
     }
     const timestamp = this.timestamp();
+    const { handler_cost_usd: reportedCost, handler_tokens_used: reportedTokens, ...handled } = recovery;
+    const spent = usage(reportedCost, reportedTokens);
+    const handlerUsage = {
+      ...(spent.cost_usd !== undefined && { handler_cost_usd: spent.cost_usd }),
+      ...(spent.tokens_used && { handler_tokens_used: spent.tokens_used }),
+    };
     const recoveries = this.data.failure_recoveries ?? [];
-    recoveries.push({ step: `${phase}:${stepId}`, ...recovery, timestamp });
+    recoveries.push({ step: `${phase}:${stepId}`, ...handled, ...handlerUsage, timestamp });
     this.data.failure_recoveries = recoveries;
-    addUsage(this.data, recovery.handler_cost_usd, recovery.handler_tokens_used);
+    addUsage(this.data, spent);
     this.save();
     if (recovery.action !== 'retry') return;
 
-    const { cost_usd: cost, tokens_used: tokens } = usage(recovery.handler_cost_usd, recovery.handler_tokens_used);
     this.emit({
       type: 'step_retry',
       phase,
@@ -549,8 +583,7 @@ export class RunStateStore {
         attempt: this.stepAttempts(phase, stepId) + 1,
         reason: recovery.handler ? 'handler_asked_retry' : 'on_failure_retry',
         ...(recovery.handler && { handler: handlerId(recovery.handler) }),
-        ...(cost !== undefined && { handler_cost_usd: cost }),
-        ...(tokens && { handler_tokens_used: tokens }),
+        ...handlerUsage,
       },
     }, timestamp);
   }
@@ -616,16 +649,20 @@ export class RunStateStore {
 
   /**
    * Record a step's outcome: success and warning complete the step; failure fails it.
+   * A cost, a token count, a duration or an exit code that is no real number is left out.
    */
   finishStep(phase: string, stepId: string, outcome: RunStepOutcome): void {
     const step = this.step(phase, stepId);
+    const duration = amount(outcome.duration_ms);
+    const exitCode = wholeNumber(outcome.exit_code);
+    const spent = usage(outcome.cost_usd, outcome.tokens_used);
     step.result = outcome.result;
     step.completed_at = this.timestamp();
     if (outcome.reason) step.reason = outcome.reason;
-    if (outcome.duration_ms !== undefined) step.duration_ms = outcome.duration_ms;
+    if (duration !== undefined) step.duration_ms = duration;
     // Cost and tokens add up across attempts, and into the run's totals
-    addUsage(step, outcome.cost_usd, outcome.tokens_used);
-    addUsage(this.data, outcome.cost_usd, outcome.tokens_used);
+    addUsage(step, spent);
+    addUsage(this.data, spent);
 
     if (outcome.result === 'failure') {
       step.status = 'failed';
@@ -643,15 +680,15 @@ export class RunStateStore {
       phase,
       step: stepId,
       status: failed ? 'failed' : 'completed',
-      duration_ms: outcome.duration_ms,
+      duration_ms: duration,
       metadata: {
         attempt: step.attempts,
         result: outcome.result,
         decided_by: outcome.decided_by,
-        exit_code: outcome.exit_code,
-        ...usage(outcome.cost_usd, outcome.tokens_used),
+        exit_code: exitCode,
+        ...spent,
       },
-      ...(failed && { error: runEventError(stepErrorCode(outcome), outcome.exit_code) }),
+      ...(failed && { error: runEventError(stepErrorCode(outcome), exitCode) }),
     }, step.completed_at);
   }
 
@@ -738,8 +775,12 @@ export class RunStateStore {
     this.emit({ type: 'phase_skip', phase, status: 'skipped' });
   }
 
-  /** Write an event for a transition that was just saved, at the time the state gives it */
+  /**
+   * Write an event for a transition that was just saved, at the time the state gives it.
+   * A phase that is not one of FABER's is in the state file only: no event can name it.
+   */
   private emit(event: RunEventInput, timestamp = this.data.updated_at): void {
+    if (event.phase !== undefined && !isEventPhase(event.phase)) return;
     this.events.append(event, timestamp);
   }
 

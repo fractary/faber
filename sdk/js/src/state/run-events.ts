@@ -9,17 +9,28 @@
  *
  * A line is the Event Gateway's event (`FaberEvent` in mcp/server/src/types.ts)
  * with `source: "runner"`. Git history is permanent, so a line holds no content:
- * IDs, statuses, numbers, and codes and sentences from the lists below. The types
- * here allow no other text. What a model, a command or a person wrote has no
- * place in a line, also when the state file may keep it.
+ * statuses, numbers, and codes and sentences from the lists below. What a model, a
+ * command or a person wrote during a run has no place in a line, also when the
+ * state file may keep it.
+ *
+ * The only other text is names: of a phase, a step, an on_failure handler and the
+ * workflow. They are the workflow's own, as the state file has them. A step's ID
+ * is written as it is, because a reader finds the step in the state file by it.
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
 import type { RunStatus, RunTokens, RunWriter } from './run-state.js';
+import type { FaberPhase } from '../types.js';
 
 /** `source` of every line the runner writes. Only such lines count as facts */
 const RUNNER_SOURCE = 'runner';
+
+/** The phases an event can name: those the executor runs */
+const PHASES: Record<FaberPhase, true> = { frame: true, architect: true, build: true, evaluate: true, release: true };
+
+/** The highest event ID to count on from. A higher one is not the runner's: no run has that many events */
+const HIGHEST_ID = 1e12;
 
 /** The types of event the runner writes: a part of the Event Gateway's list */
 export type RunEventType =
@@ -61,7 +72,7 @@ export type RunWarningCode =
   | 'detail_not_written'
   /** Steps run with `bypassPermissions`. `steps` counts them */
   | 'permissions_bypassed'
-  /** Lines are missing from the event log, which could not be written for a time */
+  /** Lines before this one can be missing: the event log could not be written for a time */
   | 'events_not_written';
 
 /** Why a step, a phase or a run failed */
@@ -105,6 +116,7 @@ export interface RunEventMetadata {
   record_version?: number;
   /** What writes these lines, which can be another version than the one that created the record */
   writer?: RunWriter;
+  /** Null when the run names no workflow, or its name is not shaped like an ID */
   workflow_id?: string | null;
   /** The step's attempt, counted across resumes as in the state file. For `step_retry`, the one that will run */
   attempt?: number;
@@ -162,14 +174,34 @@ export function handlerId(handler: string): string {
   return /^\/[\w:.-]{1,100}$/.test(command) ? command : 'unknown';
 }
 
+/** Whether an event can name the phase. A plan can hold others, which the executor never runs */
+export function isEventPhase(phase: string): boolean {
+  return Object.prototype.hasOwnProperty.call(PHASES, phase);
+}
+
+/**
+ * A workflow's ID for an event, or null when it is not in the form that
+ * workflow.schema.json asks for, alone or as `plugin@marketplace:workflow`.
+ * Nothing else checks that form, so a plan can hold any text there.
+ */
+export function workflowIdForEvent(id: string | null | undefined): string | null {
+  const isId = typeof id === 'string' && id.length <= 200
+    && /^([a-z][a-z0-9-]*@[a-z][a-z0-9-]*:)?[a-z][a-z0-9-]*$/.test(id);
+  return isId ? id : null;
+}
+
 /**
  * Appends events to one run's events.jsonl. Nothing here throws: a run goes on
- * without its log.
+ * without its log. After events were lost, the next line that can be written is
+ * a warning, `events_not_written`. Events lost after the last line of a log
+ * leave no trace in it.
  */
 export class RunEventLog {
-  /** Called once, the first time an event could not be written */
+  /** Called once, the first time an event could not be written. What it throws is ignored */
   onWriteFailure?: (error: unknown) => void;
   private failureReported = false;
+  /** Whether events were lost since the last line that was written */
+  private eventsLost = false;
   /** ID of the next event. Unknown until the log is read, and after a failed write */
   private nextId?: number;
 
@@ -178,36 +210,59 @@ export class RunEventLog {
     private readonly runId: string
   ) {}
 
-  /** Write one event, in one append */
+  /** Write one event in one append, with the warning about lost events before it if there were any */
   append(event: RunEventInput, timestamp: string): void {
     try {
       const id = this.nextId ?? highestEventId(this.file) + 1;
       this.nextId = undefined;
-      const { type, phase, step, status, duration_ms, metadata, error } = event;
-      // Fields that are undefined are left out of the line
-      const line: RunEvent = {
-        event_id: id, type, timestamp, run_id: this.runId, phase, step, status, source: RUNNER_SOURCE, duration_ms, metadata, error,
-      };
+      const events: RunEventInput[] = this.eventsLost
+        ? [{ type: 'warning', metadata: { code: 'events_not_written' } }, event]
+        : [event];
+      const lines = events.map((each, i) => `${this.line(each, id + i, timestamp)}\n`).join('');
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       // A line that was cut off stays as it is, and is never joined with this one
-      fs.appendFileSync(this.file, `${endsInsideLine(this.file) ? '\n' : ''}${JSON.stringify(line)}\n`, 'utf-8');
-      this.nextId = id + 1;
+      fs.appendFileSync(this.file, `${endsInsideLine(this.file) ? '\n' : ''}${lines}`, 'utf-8');
+      this.nextId = id + events.length;
+      this.eventsLost = false;
     } catch (error) {
-      if (this.failureReported || !this.onWriteFailure) return;
-      this.failureReported = true;
+      this.eventsLost = true;
+      this.reportFailure(error);
+    }
+  }
+
+  private line(event: RunEventInput, id: number, timestamp: string): string {
+    const { type, phase, step, status, duration_ms, metadata, error } = event;
+    // Fields that are undefined are left out of the line
+    const line: RunEvent = {
+      event_id: id, type, timestamp, run_id: this.runId, phase, step, status, source: RUNNER_SOURCE, duration_ms, metadata, error,
+    };
+    return JSON.stringify(line);
+  }
+
+  private reportFailure(error: unknown): void {
+    if (this.failureReported || !this.onWriteFailure) return;
+    this.failureReported = true;
+    try {
       this.onWriteFailure(error);
+    } catch {
+      // The run does not stop for its log, nor for what its caller does about it
     }
   }
 }
 
-/** The highest event ID in a log, whoever wrote its line. Lines that cannot be read are passed over */
+/**
+ * The highest event ID in a log, whoever wrote its line. Lines that cannot be
+ * read are passed over, and so is an ID above HIGHEST_ID: near the largest whole
+ * number that JavaScript counts to, every later line would get the same ID. The
+ * IDs then go on from the highest one below it, so they are not in order there.
+ */
 function highestEventId(file: string): number {
   if (!fs.existsSync(file)) return 0;
   let highest = 0;
   for (const line of fs.readFileSync(file, 'utf-8').split('\n')) {
     try {
       const id = (JSON.parse(line) as { event_id?: unknown } | null)?.event_id;
-      if (typeof id === 'number' && Number.isSafeInteger(id) && id > highest) highest = id;
+      if (typeof id === 'number' && Number.isInteger(id) && id <= HIGHEST_ID && id > highest) highest = id;
     } catch {
       // Not JSON, such as a line that was cut off
     }

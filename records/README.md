@@ -23,9 +23,12 @@ Most text in a record comes from outside: work item titles, prompts, messages. T
 The runner writes one line to `{run_suffix}/events.jsonl`, beside the state file, at every transition of a run: the run, a phase or a step attempt starts or ends, a step runs again, an approval is asked for or given, and a warning. It writes the line after it has saved the state. The writer is `sdk/js/src/state/run-events.ts`.
 
 - **Only a line with `source: "runner"` counts as a fact,** and only when it matches the schema. An agent session writes files of its own in `{run_suffix}/events/`. Their IDs count separately.
-- **No content.** A line holds IDs, statuses, numbers, and codes and sentences from fixed lists. It leaves out `user`, `message` and `artifacts`, and an `error` never quotes the step. The state file may keep a failed step's own `message`; an event does not.
-- **`event_id`** counts from 1 and goes on when the run is resumed. A line that was cut off stays alone on its line, and its ID is used again.
-- **A log can lack lines.** The run goes on when its log cannot be written, and a run that was killed has no line for its end. Take a run's status from its state file.
+- **No content, but names.** The names of phases, steps, handlers and the workflow are the workflow's own, as in the state file, and nothing checks them: a workflow can hold any text as a step's ID. Everything else in a line is written by code: IDs, times, statuses, numbers, and codes and sentences from fixed lists. It leaves out `user`, `message` and `artifacts`, and an `error` never quotes the step. The state file may keep a failed step's own `message`; an event does not.
+- **`workflow_id`** is `null` when the workflow's ID is not in the form `widgets-default` or `plugin@marketplace:widgets-default`. The state file has the ID as it is.
+- **Only real numbers.** A cost, a token count, a duration or an exit code that a provider did not report as a number is absent, in the state file too. So is a token count with only one of its two sides. A total counts only what was reported, so it can be too low.
+- **`event_id`** counts from 1 and goes on when the run is resumed. A line that was cut off stays alone on its line, and its ID is used again. An ID above 10^12 is not counted on from.
+- **A log can lack lines.** The run goes on when its log cannot be written. Once a line can be written again, a `warning` with the code `events_not_written` comes before it: lines between that warning and the line above it may be missing. The IDs do not show it, because they go on without a gap. Lines lost at the end of a log, or before the runner was killed, have no warning, so a log without one can still lack lines. Take a run's status from its state file.
+- **Only FABER's five phases have lines.** A plan can hold another phase. The runner never runs it, and only the state file names it.
 
 | `type` | `status` | In `metadata` |
 |---|---|---|
@@ -47,7 +50,7 @@ The runner writes one line to `{run_suffix}/events.jsonl`, beside the state file
 | `reason` | `on_failure_retry`, `handler_asked_retry` |
 | `reasons` | `require_approval_for`, `phase_require_approval`, `pause_before_release` |
 | `code` of a warning | `detail_not_ignored`, `detail_not_written`, `permissions_bypassed`, `events_not_written` |
-| `error.code` of a step | `exit_code`, `reported_failure`, `pending_input`, `no_response_block`, `invalid_response_block`, `executor_error` |
+| `error.code` of a step | `exit_code`, `reported_failure`, `pending_input`, `no_response_block`, `invalid_response_block`, `executor_error`, `step_failed` (the program that ran the step did not say how its result was decided) |
 | `error.code` of a phase or a run | `step_failed`, `steps_failed`, `budget_spent`, `unknown_permission_mode`, `run_failed` |
 
 A later minor change can add types, fields and values.
@@ -59,6 +62,7 @@ These checks are the reader's:
 - **IDs agree.** `run_id` is `{plan_id}-run-{run_suffix}`, the file is named `state-{run_suffix}.json`, and its folder is named `{plan_id}`. The state schema checks the form of each ID, not that they agree.
 - **The writer is known.** Any name passes. Count only `runner` as code, and treat every other name as self-reported.
 - **Event IDs are unique and in order.** The event schema checks one line at a time.
+- **An older run can have a plan ID outside FABER's form,** such as `Acme_Widgets.7`, from before plan IDs were checked. The runner still resumes it and writes its lines, but none of them matches the schema, because of its `run_id`. Do not count them as facts.
 
 ### Change the state schema
 
@@ -96,7 +100,7 @@ Each folder is laid out as a runs folder (`.fractary/faber/runs/`), so a reader 
 | `phases-as-list/` | An older shape: `phases` and `steps` are lists, with `current_step`, `sessions` and `work_items` |
 | `plugin-state-schema/` | The shape of the state schema the plugin had before this folder existed |
 | `org-project-uuid/` | The older layout `{org}/{project}/{uuid}/` with the Event Gateway's `state.json`, `metadata.json` and `events/`. Events 5 to 8 are as agent sessions wrote them by hand: without `source`, two without `event_id`, and one of a type that is not in the list. `events.jsonl` is that folder as the gateway consolidates it |
-| `hostile/` | Version 1 records a careless reader would trust. One is valid, and its text is hard to handle: markup, terminal escape sequences, orders to the reader, paths, ref names, hidden characters, half of a surrogate pair, very long strings, and keys such as `__proto__` (`acme-widgets-13`). Also a record whose IDs are not in FABER's forms, which is not valid (`acme-widgets-14`), and a valid one whose `run_id` and `plan_id` name another run than its file and folder (`acme-widgets-15`). The run `acme-widgets-16` failed, and its event log is hard to read: a line of another source and a line with text that the runner never writes both say that it passed, two IDs occur twice, one is out of order, one line is a list, and the last line is cut off |
+| `hostile/` | Version 1 records a careless reader would trust. One is valid, and its text is hard to handle: markup, terminal escape sequences, orders to the reader, paths, ref names, hidden characters, half of a surrogate pair, very long strings, and keys such as `__proto__` (`acme-widgets-13`). Also a record whose IDs are not in FABER's forms, which is not valid (`acme-widgets-14`), and a valid one whose `run_id` and `plan_id` name another run than its file and folder (`acme-widgets-15`). The run `acme-widgets-16` failed, and its event log is hard to read: a line of another source and a line with text that the runner never writes both say that it passed, a line with text in the place of a token count says so too, two IDs occur twice, one is out of order, one line is a list, and the last line is cut off |
 | `unreadable/` | Two state files that are not JSON: one is cut off, one never was. A reader counts them and does not drop them silently |
 
 `fixtures/index.json` lists every file:

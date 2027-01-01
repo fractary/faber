@@ -273,6 +273,86 @@ describe('the event log of an execution', () => {
     });
   });
 
+  describe('numbers that a provider reports', () => {
+    /** Runs `code` with these numbers and `test` with good ones */
+    class ReportingExecutor implements Executor {
+      readonly provider = 'claude-agent';
+      private calls = 0;
+
+      constructor(private readonly reported: Record<string, unknown>) {}
+
+      execute(): Promise<ExecutorResult> {
+        const good = { provider: 'fake', duration_ms: 5, cost_usd: 0.1, tokens_used: { input: 10, output: 2 } };
+        const metadata = this.calls++ === 0 ? { ...good, ...this.reported } : good;
+        return Promise.resolve({ output: '{"status":"success","message":"m"}', status: 'success', metadata });
+      }
+
+      validate(): Promise<{ valid: boolean }> {
+        return Promise.resolve({ valid: true });
+      }
+    }
+
+    const TEXT = 'text from a provider';
+    it.each<[string, Record<string, unknown>]>([
+      ['a token count that is text', { tokens_used: { input: TEXT, output: 5 } }],
+      ['a token count that is a number as text', { tokens_used: { input: '7', output: 5 } }],
+      ['a token count with a fraction', { tokens_used: { input: 1.5, output: 5 } }],
+      ['a negative token count', { tokens_used: { input: 7, output: -1 } }],
+      ['a token count that is NaN', { tokens_used: { input: NaN, output: 5 } }],
+      ['a token count that is null', { tokens_used: { input: null, output: 5 } }],
+      ['only the input tokens', { tokens_used: { input: 7 } }],
+      ['only the output tokens', { tokens_used: { output: 5 } }],
+      ['tokens that are text', { tokens_used: TEXT }],
+      ['a cost that is text', { cost_usd: TEXT }],
+      ['a cost that is NaN', { cost_usd: NaN }],
+      ['an infinite cost', { cost_usd: Infinity }],
+      ['a negative cost', { cost_usd: -1 }],
+      ['a duration that is NaN', { duration_ms: NaN }],
+      ['a duration that is text', { duration_ms: TEXT }],
+      ['a negative duration', { duration_ms: -5 }],
+      ['an exit code that is text', { exit_code: TEXT }],
+      ['an exit code with a fraction', { exit_code: 1.5 }],
+    ])('leaves out %s, as if it was not reported', async (_label, reported) => {
+      const runState = newRun();
+      await run(new ReportingExecutor(reported), runState);
+
+      const [field] = Object.keys(reported);
+      const good = { duration_ms: 5, cost_usd: 0.1, tokens_used: { input: 10, output: 2 } } as Record<string, unknown>;
+      delete good[field];
+      const state = JSON.parse(fs.readFileSync(runState.statePath, 'utf-8')) as typeof runState.state;
+      const { duration_ms, cost_usd, tokens_used } = state.phases.build.steps.code;
+      expect({ duration_ms, cost_usd, tokens_used }).toEqual(good);
+      expect('exit_code' in state.phases.build.steps.code).toBe(false);
+
+      const { duration_ms: duration, ...facts } = good;
+      const ended = events(runState).find((event) => event.type === 'step_complete' && event.step === 'code');
+      expect(ended?.duration_ms).toBe(duration);
+      expect(ended?.metadata).toEqual({ attempt: 1, result: 'success', decided_by: 'response_block', ...facts });
+      if (!(field in facts)) expect(ended?.metadata).not.toHaveProperty(field);
+
+      // The totals count what was reported: this step's good numbers and the other step's
+      const totals = {
+        cost_usd: field === 'cost_usd' ? 0.1 : 0.2,
+        tokens_used: field === 'tokens_used' ? { input: 10, output: 2 } : { input: 20, output: 4 },
+      };
+      expect(state).toMatchObject(totals);
+      expect(events(runState).at(-1)?.metadata).toMatchObject(totals);
+
+      for (const file of [runState.statePath, runState.eventsPath]) {
+        expect(fs.readFileSync(file, 'utf-8')).not.toContain(TEXT);
+      }
+      expect(fs.readFileSync(runState.eventsPath, 'utf-8')).not.toContain('null');
+    });
+
+    it('keeps zero, which a provider can report', async () => {
+      const runState = newRun();
+      await run(new ReportingExecutor({ cost_usd: 0, duration_ms: 0, tokens_used: { input: 0, output: 0 } }), runState);
+      const zero = { cost_usd: 0, tokens_used: { input: 0, output: 0 } };
+      expect(runState.state.phases.build.steps.code).toMatchObject({ ...zero, duration_ms: 0 });
+      expect(events(runState).find((event) => event.type === 'step_complete')).toMatchObject({ duration_ms: 0, metadata: zero });
+    });
+  });
+
   it('warns once, through the callback, when the log cannot be written, and the run goes on', async () => {
     const runState = newRun();
     fs.mkdirSync(runState.eventsPath, { recursive: true });
@@ -282,6 +362,46 @@ describe('the event log of an execution', () => {
     expect(given).toEqual([expect.stringContaining('event log')]);
     expect(given[0]).not.toContain(planDir);
     expect(result.warnings).toEqual(given);
+  });
+
+  it('says in the log that lines are missing, once it can be written again', async () => {
+    const runState = newRun();
+    const moved = `${runState.eventsPath}.moved`;
+    const result = await run(new ScriptedExecutor([]), runState, {
+      // The log cannot be written while the first step runs
+      onStepStart: (_phase, step) => {
+        if (step.id !== 'code') return;
+        fs.renameSync(runState.eventsPath, moved);
+        fs.mkdirSync(runState.eventsPath);
+      },
+      onStepComplete: (_phase, step) => {
+        if (step.id !== 'code') return;
+        fs.rmdirSync(runState.eventsPath);
+        fs.renameSync(moved, runState.eventsPath);
+      },
+    });
+    expect(result.warnings).toHaveLength(1);
+    expect(transitions(runState)).toEqual([
+      'workflow_start started',
+      'phase_start build started',
+      'warning events_not_written',
+      'phase_complete build completed',
+      'phase_start evaluate started',
+      'step_start evaluate:test started',
+      'step_complete evaluate:test completed',
+      'phase_complete evaluate completed',
+      'workflow_complete completed',
+    ]);
+    // The IDs do not show that lines are missing
+    expect(events(runState).map((event) => event.event_id)).toEqual(events(runState).map((_event, i) => i + 1));
+  });
+
+  it('completes the run when the callback for a log that cannot be written throws', async () => {
+    const runState = newRun();
+    fs.mkdirSync(runState.eventsPath, { recursive: true });
+    const result = await run(new ScriptedExecutor([]), runState, { onWarning: () => { throw new Error('callback'); } });
+    expect(result.run_status).toBe('completed');
+    expect(runState.state.status).toBe('completed');
   });
 
   it('is not written without run state', async () => {

@@ -64,6 +64,7 @@ describe('RunEventLog', () => {
       ['counts past lines that hold no ID', `[]\nnull\n7\n{"event_id":"9"}\n{"event_id":1.5}\n{"event_id":1e300}\n\n${line(2)}\n`, 3],
       ['takes the ID of a line that was never readable again', `${line(1)}\n${line(2).slice(0, -9)}`, 2],
       ['ends a line that lacks only its newline', `${line(1)}\n${line(2)}`, 3],
+      ['passes over an ID that leaves no room to count on', `${line(3)}\n${line(Number.MAX_SAFE_INTEGER)}\n`, 4],
       ['goes on after a last line that is not JSON', `${line(1)}\nnot json\n`, 2],
     ])('%s', (_label, content, next) => {
       open(content);
@@ -81,7 +82,7 @@ describe('RunEventLog', () => {
     });
   });
 
-  it('never throws when the log cannot be written, says so once, and goes on without a gap', () => {
+  it('never throws when the log cannot be written, says so once, and then says in the log that lines are missing', () => {
     // A folder in the place of the log fails for every user, root included
     fs.mkdirSync(file, { recursive: true });
     const log = new RunEventLog(file, RUN_ID);
@@ -98,7 +99,26 @@ describe('RunEventLog', () => {
 
     fs.rmdirSync(file);
     append(log, 'workflow_complete', 'checkpoint');
-    expect(lines()).toEqual([line(1, 'workflow_complete'), line(2, 'checkpoint'), '']);
+    const missing = { event_id: 1, type: 'warning', timestamp: AT, run_id: RUN_ID, source: 'runner', metadata: { code: 'events_not_written' } };
+    expect(lines()).toEqual([JSON.stringify(missing), line(2, 'workflow_complete'), line(3, 'checkpoint'), '']);
+
+    // Each time that lines are lost has a warning of its own
+    const content = fs.readFileSync(file);
+    fs.rmSync(file);
+    fs.mkdirSync(file);
+    append(log, 'phase_start');
+    fs.rmdirSync(file);
+    fs.writeFileSync(file, content);
+    append(log, 'phase_complete');
+    expect(lines().slice(3)).toEqual([JSON.stringify({ ...missing, event_id: 4 }), line(5, 'phase_complete'), '']);
+    expect(failures).toHaveLength(1);
+  });
+
+  it('never throws when the callback for a failure does', () => {
+    fs.mkdirSync(file, { recursive: true });
+    const log = new RunEventLog(file, RUN_ID);
+    log.onWriteFailure = (): void => { throw new Error('callback'); };
+    expect(() => append(log, 'workflow_start', 'checkpoint')).not.toThrow();
   });
 });
 
@@ -163,6 +183,63 @@ describe('the event log of a RunStateStore', () => {
     store.finishPhase('frame');
     store.skipPhase('release');
     expect(events(store)).toEqual(before);
+  });
+
+  it('has no line for a phase that is not one of FABER\'s, which stays in the state file', () => {
+    const steps = [{ id: 'one' }];
+    const store = RunStateStore.create(planDir, {
+      planId: 'acme-widgets-7', phases: { 'odd phase': { enabled: false, steps }, release: { enabled: false, steps } },
+    });
+    store.begin();
+    expect(events(store).map((event) => [event.type, event.phase])).toEqual([
+      ['workflow_start', undefined], ['step_complete', 'release'], ['phase_skip', 'release'],
+    ]);
+    expect(store.state.phases['odd phase']).toMatchObject({ status: 'skipped', steps: { one: { status: 'skipped' } } });
+  });
+
+  it.each<[string, string | null]>([
+    ['default', 'default'],
+    ['widgets-default', 'widgets-default'],
+    ['widgets@acme-widgets:default', 'widgets@acme-widgets:default'],
+    ['/home/jane/my flow', null],
+    ['My flow', null],
+    ['default\n', null],
+    ['../../default', null],
+    ['a'.repeat(300), null],
+  ])('names a workflow only by what is shaped like an ID: %j', (workflowId, written) => {
+    const store = RunStateStore.create(planDir, { planId: 'acme-widgets-7', workflowId, phases: {} });
+    store.begin();
+    expect(events(store)[0].metadata?.workflow_id).toBe(written);
+    expect(store.state.workflow_id).toBe(workflowId);
+  });
+
+  it('keeps only numbers that are real in a handler\'s usage and in totals that were bad before', () => {
+    const store = create();
+    store.begin();
+    store.startStep('frame', 'one');
+    store.finishStep('frame', 'one', { result: 'failure' });
+    store.recordFailureRecovery('frame', 'one', {
+      attempt: 1, handler: '/debug', action: 'retry', reason: 'r',
+      handler_cost_usd: NaN, handler_tokens_used: { input: 'text', output: 1 } as never,
+    });
+    const [recovery] = store.state.failure_recoveries ?? [];
+    expect(Object.keys(recovery).sort()).toEqual(['action', 'attempt', 'handler', 'reason', 'step', 'timestamp']);
+    expect(events(store).at(-1)?.metadata).toEqual({ attempt: 2, reason: 'handler_asked_retry', handler: '/debug' });
+
+    // A state file from before these checks
+    const state = store.state as unknown as Record<string, unknown>;
+    fs.writeFileSync(store.statePath, JSON.stringify({ ...state, cost_usd: null, tokens_used: { input: '0text', output: 5 } }));
+    const resumed = RunStateStore.load(planDir, store.runId);
+    resumed.begin();
+    resumed.finish();
+    expect(Object.keys(events(resumed).at(-1)?.metadata ?? {})).not.toEqual(expect.arrayContaining(['tokens_used']));
+    resumed.startStep('frame', 'one');
+    resumed.finishStep('frame', 'one', { result: 'success', cost_usd: 1e308, tokens_used: { input: 3, output: 4 } });
+    expect(resumed.state.tokens_used).toEqual({ input: 3, output: 4 });
+    // A sum that is too large for a number would be saved as null
+    resumed.startStep('frame', 'one');
+    resumed.finishStep('frame', 'one', { result: 'success', cost_usd: 1e308 });
+    expect(fs.readFileSync(resumed.statePath, 'utf-8')).not.toContain('"cost_usd": null');
   });
 
   it('writes only the numbers of a token count', () => {

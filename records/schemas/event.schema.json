@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://raw.githubusercontent.com/fractary/faber/main/records/schemas/event.schema.json",
   "title": "FABER Run Event Schema",
-  "description": "One event of a run: a line of events.jsonl, or a file of an events/ folder. It describes the Event Gateway's FaberEvent (mcp/server/src/types.ts), and a test holds its lists to the gateway's. A line with source runner was written by the runner's code (sdk/js/src/state/run-events.ts), and only such a line counts as a fact. It holds IDs, statuses, numbers, codes and fixed sentences, and never text that a model, a command or a person wrote",
+  "description": "One event of a run: a line of events.jsonl, or a file of an events/ folder. It describes the Event Gateway's FaberEvent (mcp/server/src/types.ts), and a test holds its lists to the gateway's. A line with source runner was written by the runner's code (sdk/js/src/state/run-events.ts), and only such a line counts as a fact. Its phase, step, handler and workflow names are the workflow's own, as in the state file. Everything else in it is written by code: IDs, times, statuses, numbers, codes and fixed sentences. It never holds what a model, a command or a person wrote during the run",
   "type": "object",
   "required": ["event_id", "type", "timestamp", "run_id"],
   "additionalProperties": true,
@@ -97,7 +97,7 @@
     "metadata": {
       "type": "object",
       "additionalProperties": true,
-      "description": "More facts, which depend on the type. Costs and tokens that were not reported are absent, never zero"
+      "description": "More facts, which depend on the type. Costs and tokens that were not reported are absent, never zero. The types of the fields that the runner writes are under then"
     },
     "artifacts": {
       "type": "array",
@@ -117,10 +117,47 @@
       "run_id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*-run-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}Z(-[0-9]+)?$" },
       "user": false,
       "message": false,
-      "artifacts": false
+      "artifacts": false,
+      "metadata": {
+        "type": "object",
+        "properties": {
+          "record_version": { "type": "integer", "minimum": 0 },
+          "writer": {
+            "type": "object",
+            "required": ["name", "version"],
+            "properties": { "name": { "type": "string" }, "version": { "type": "string" } }
+          },
+          "workflow_id": { "type": ["string", "null"] },
+          "attempt": { "type": "integer", "minimum": 1 },
+          "result": { "type": "string" },
+          "decided_by": { "type": "string" },
+          "exit_code": { "type": "integer" },
+          "cost_usd": { "type": "number", "minimum": 0 },
+          "tokens_used": { "$ref": "#/definitions/tokens" },
+          "reason": { "type": "string" },
+          "handler": { "type": "string" },
+          "handler_cost_usd": { "type": "number", "minimum": 0 },
+          "handler_tokens_used": { "$ref": "#/definitions/tokens" },
+          "reasons": { "type": "array", "items": { "type": "string" } },
+          "run_status": { "type": "string" },
+          "steps_completed": { "type": "integer", "minimum": 0 },
+          "failure_recoveries": { "type": "integer", "minimum": 0 },
+          "code": { "type": "string" },
+          "steps": { "type": "integer", "minimum": 0 }
+        }
+      }
     }
   },
   "definitions": {
+    "tokens": {
+      "type": "object",
+      "required": ["input", "output"],
+      "additionalProperties": true,
+      "properties": {
+        "input": { "type": "integer", "minimum": 0 },
+        "output": { "type": "integer", "minimum": 0 }
+      }
+    },
     "artifact": {
       "type": "object",
       "required": ["type", "name"],

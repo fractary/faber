@@ -147,9 +147,29 @@ describe('the sample records', () => {
 
     // Only the lines that the runner wrote, and that match the schema, say how the step ended
     const ended = events.filter((event) => /^step_(complete|error)$/.test(event?.type));
-    expect(ended.map((event) => [event.source, event.status])).toEqual([['runner', 'failed'], ['workflow-run', 'completed']]);
+    expect(ended.map((event) => [event.source, event.status, errorsOf('event.schema.json', event) === null]))
+      .toEqual([['runner', 'failed', true], ['workflow-run', 'completed', true], ['runner', 'completed', false]]);
+    expect(ended[2].metadata.tokens_used.input).toEqual(expect.any(String));
     const claim = events.find((event) => event?.type === 'workflow_complete');
     expect(claim).toMatchObject({ source: 'runner', user: expect.any(String), message: expect.any(String), artifacts: expect.any(Array) });
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['cost_usd', { cost_usd: '0.10' }],
+    ['cost_usd', { cost_usd: null }],
+    ['exit_code', { exit_code: 1.5 }],
+    ['attempt', { attempt: 'first' }],
+    ['tokens_used', { tokens_used: { input: 1 } }],
+    ['tokens_used', { tokens_used: { input: 1, output: 'text' } }],
+    ['handler_cost_usd', { handler_cost_usd: -1 }],
+    ['steps_completed', { steps_completed: [] }],
+    ['workflow_id', { workflow_id: 7 }],
+    ['reasons', { reasons: 'text' }],
+  ])('have a schema that holds a runner line to the type of %s', (field, metadata) => {
+    const event = { event_id: 1, type: 'checkpoint', timestamp: '2030-05-07T03:00:00.000Z', run_id: 'acme-widgets-16-run-2030-05-07T03-00-00Z', metadata };
+    expect(errorsOf('event.schema.json', { ...event, source: 'runner' })?.[0].instancePath).toContain(`/metadata/${field}`);
+    // What a session puts there is its own
+    expect(errorsOf('event.schema.json', { ...event, source: 'workflow-run' })).toBeNull();
   });
 
   it.each(index.filter((entry) => entry.shape === 'unreadable'))('$path cannot be read', (entry) => {

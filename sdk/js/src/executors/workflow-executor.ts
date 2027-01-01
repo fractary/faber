@@ -301,13 +301,17 @@ export class WorkflowExecutor {
     // Permission modes: an unknown mode stops the run before any step runs,
     // and steps that bypass permission checks are reported once
     const warnings: string[] = [];
-    const warn = (message: string, code: RunWarningCode, steps?: number): void => {
+    const report = (message: string): void => {
       warnings.push(message);
       options.onWarning?.(message);
+    };
+    const warn = (message: string, code: RunWarningCode, steps?: number): void => {
+      report(message);
       runState?.recordWarning(code, steps);
     };
+    // The log writes its own warning about this, once it can be written again
     runState?.onEventWriteFailure(() =>
-      warn("The run's event log (events.jsonl) could not be written, so events are missing from it", 'events_not_written'));
+      report("The run's event log (events.jsonl) could not be written, so events are missing from it"));
     runState?.begin();
     // Output and error text go to the run's local detail, never to its committed state file
     const detail = runState && new RunDetail(runState, {
