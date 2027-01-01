@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Every agent step keeps a transcript, and a run's detail can be archived** (the second part of H1.5 of `docs/specs/run-records-and-save-points.md`). `records/README.md` has the layout, the new fields, codes and reasons
+  - Each attempt of an agent step writes `transcript.jsonl` to the run's local detail, which git ignores: the prompt, then every message of the session, line by line while it runs. A step on a model's API has its request and its response. The session of an `on_failure` handler is in `handler-transcript.jsonl`. None of it reaches the state file or the event log
+  - **The new setting `faber.runs.detail_archive`** names an entry under `file.handlers`. At each stop of a run, `workflow-execute` sends the files of its detail that are new or changed there, with core's file storage. Without the setting nothing leaves the machine. Transcripts can hold secrets, and FABER does not look for them before it sends a file
+  - The state file says for each step whether the detail of its latest attempt is archived and under which name (`detail`), and every stop of a run now ends with a `checkpoint` line that says what was archived (`detail_archive`), also when no storage is configured. **A reader that takes the last line of a log for the run's outcome must skip that line.** The record never has an address, a folder or a storage's answer
+  - What cannot be archived never fails a run: the command warns with the new code `detail_not_archived` and a `reason`. A storage in a git work tree that git does not ignore is refused. The other new code is `transcript_not_written`
+  - The event schema now lists the codes of warnings and the reasons of a runner line. `record_version` stays 1, and earlier runs still resume and match. New sample runs are in `records/fixtures/`, one that archived and one hostile
+  - JS SDK: `WorkflowExecuteOptions` has `detailArchive`, `detailArchiveTimeoutMs` and `onDetailArchive`, and `readDetailArchive` makes the first from a project's config. `ExecutionContext` has `onSessionMessage`, which an executor calls with each message of its session. `RunStateStore` has `recordDetailArchive`, and `RunDetail` has `transcript`
 - **A run's record says what ran its steps** (H1.3 of `docs/specs/run-records-and-save-points.md`): runs of `workflow-execute`, eval trials and any caller of `WorkflowExecutor` with run state. `records/README.md` lists every fact, its form, and what `null` and an absent field mean
   - Each start and resume of a run logs the versions of the SDK and the CLI, the plugins the runner passes to sessions (name, version, commit, and whether the folder has uncommitted changes), the workflow's inheritance chain and a hash of the workflow as planned
   - Each step attempt logs its role, whether it is an agent or a shell step, the harness that ran it, its provider and model, its session's ID, and hashes of the command and the context files it was given. The state file has the same for the latest attempt. The runner now chooses the ID of every Agent SDK session
@@ -75,6 +82,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The Event Gateway's event tool writes notes**: `fractary_faber_event_emit` keeps its input and the shape of its result, and now writes to the run's local detail, `detail/notes/{NNN}-{type}.json`, instead of `events/`. Notes have numbers of their own
+  - It no longer updates `state.json`: a note decides no status. It writes only when git confirms that the note is ignored, and returns an error otherwise, for example outside a git repository
+  - Files in `events/` are still read by `fractary_faber_run_get`, the events resource and the consolidation, which do not return notes. The plugin's scripts still write there
 - **Model Re-tier (Claude Opus 5 / Sonnet 5)**: Agents now pick models by task complexity
   - Agent templates: architect, engineer, and engineer-validator → `claude-opus-5`. Architect-validator, configurator, debugger, and project-auditor → `claude-sonnet-5`. Inspector stays on `claude-haiku-4-5`
   - Template model enums and the SDK `ModelName` type now accept `claude-sonnet-5` and `claude-opus-5`. `claude-sonnet-4-6` and `claude-opus-4-8` are kept for back-compat; `claude-opus-4-6` is dropped

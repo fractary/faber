@@ -127,9 +127,37 @@ faber:
   runs:
     path: .fractary/faber/runs         # Directory for run artifacts
     approver_name: true                # Name who approved a step in the run's committed record
+    detail_archive: run-detail         # Optional: the file handler that runs send their local detail to
 ```
 
 `runs.approver_name` is `true` by default: `workflow-execute --approve` then writes the name of the operating-system user who ran it to the run's state file and event log. Both files are meant to be committed. The name is a label, not proof. Set it to `false` to write no name. For a plan in a linked git worktree, a `false` in the config of the main checkout counts too. The time of the approval is recorded either way.
+
+#### Archive of run detail
+
+A run's transcripts, command output and notes stay on the machine, in a `detail/` folder that git ignores. `runs.detail_archive` names an entry under `file.handlers`, and `workflow-execute` then sends the detail there each time a run stops. It has no default: without it, nothing leaves the machine. A storage that is configured for logs is not used instead.
+
+```yaml
+faber:
+  runs:
+    detail_archive: run-detail
+
+file:
+  schema_version: "2.0"
+  handlers:
+    run-detail:
+      type: local
+      local:
+        base_path: ../run-detail       # Relative to the project's root
+```
+
+- The name may hold lower-case letters, digits, hyphens and underscores, and is at most 64 characters long. It is committed in the run's record. The address behind it is not.
+- `type` can be `local`, `s3`, `r2` or `gcs`. A cloud storage needs the package that `@fractary/core` uses for it, which FABER does not install. `gdrive` cannot be used: it keeps only a file's name, so one step's transcript would replace another's.
+- A `local` folder inside a git work tree must be ignored by git. Otherwise a commit could carry the detail, and the command refuses to archive.
+- Transcripts can hold secrets, and FABER does not look for them before it sends a file. Choose a storage that only the right people can read.
+- FABER deletes nothing there. Set how long files are kept in the storage itself.
+- The command reads the setting in the root that the plan belongs to. Eval trials never archive.
+
+When detail cannot be archived, the run goes on and the command warns. [records/README.md](../../records/README.md#detail) lists the reasons, and what the run's record says.
 
 #### Autonomy Levels
 
