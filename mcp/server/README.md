@@ -13,7 +13,7 @@ A unified MCP (Model Context Protocol) server that provides complete FABER workf
 - **workflow_cleanup**: Clean up old completed/failed workflow state files
 
 ### Event Logging (4 Tools)
-- **event_emit**: Log workflow events with rich metadata, artifacts, and error tracking
+- **event_emit**: Log workflow events with rich metadata, artifacts, and error tracking, or keep them as notes of a run that `workflow-execute` records
 - **run_get**: Retrieve run details and current state
 - **run_list**: Query and list workflow runs with filtering
 - **events_consolidate**: Export events to JSONL format for archival or analysis
@@ -223,12 +223,17 @@ Clean up old completed/failed workflow state files.
 
 #### fractary_faber_event_emit
 
-Emit a workflow event to a FABER run.
+Emit a workflow event to a FABER run. The tool decides for each run where it writes:
+
+- **A run that a session records itself**, such as a run of the plugin, or one that a session took over from `workflow-execute`: the event is `events/{NNN}-{type}.json` in the run's folder. `last_event_id` and `updated_at` of the folder's `state.json` are updated, when there is one. The `events/` folder must exist.
+- **A run that `workflow-execute` records**, whose `events.jsonl` holds a line with `source: "runner"`: the event is a note, `detail/notes/{NNN}-{type}.json` in the run's folder. A run whose state file, `{plan-id}/state-{run-suffix}.json`, says `writer.name: "session"` was taken over, and gets no notes. A state file that is missing, is a link or is not JSON does not say so.
+
+The result has the same fields in both cases. `event_path` names the file.
 
 **Parameters:**
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
-| `run_id` | string | Yes | Full run identifier (org/project/uuid) |
+| `run_id` | string | Yes | Full run identifier (org/project/uuid or plan-id/run-suffix) |
 | `type` | string | Yes | Event type (see Event Types below) |
 | `phase` | string | No | Current workflow phase |
 | `step` | string | No | Current step within phase |
@@ -239,7 +244,14 @@ Emit a workflow event to a FABER run.
 | `error` | object | No | Error details if status is "failed" |
 | `agent_id` | string | No | Agent that emitted the event |
 
-The tool returns an error for an event with `source: "runner"`: that value is only for events that the code of `workflow-execute` writes.
+The tool returns an error for an event with `source: "runner"`, in any case and with spaces around it: that value is only for events that the code of `workflow-execute` writes. It also returns one for a `source` that is not a string.
+
+**Rules of a note:**
+- It is in the session's words, so it is no fact. It never decides a status, and no state file is changed.
+- It can hold anything, so it is written only when git confirms that it is ignored. Otherwise, for example outside a git repository, the tool returns an error and writes nothing. The `detail/` folder has a `.gitignore` of its own with `*`, which is put back when it is gone or changed.
+- No link is followed: when `detail/` or `detail/notes/` is a link, the tool returns an error.
+- Its number counts the run's notes only. No two notes have the same number, also when several processes write at once. A number can be missing.
+- `fractary_faber_run_get`, `fractary_faber_events_consolidate` and the `faber://runs/{run_id}/events` resource read `events/` and do not return notes.
 
 **Example:**
 ```json
@@ -436,7 +448,7 @@ If you're migrating from `@fractary/faber-event-gateway`, note the following cha
 
 ### Behavior Changes
 
-- All existing event tools retain the same functionality
+- All existing event tools retain the same functionality, except that `fractary_faber_event_emit` keeps a note in `detail/notes/` for a run that `workflow-execute` records
 - 6 new workflow orchestration tools added
 - Resource URIs unchanged: `faber://runs/*`
 

@@ -1,7 +1,9 @@
 /**
  * Local Files Backend for FABER Event Gateway
  *
- * Stores events as individual JSON files in the run's events directory.
+ * Stores events as individual JSON files in the run's events directory. What a
+ * session says about a run that the runner records is a note in the run's local detail
+ * instead (run-notes.ts).
  * Uses atomic file operations for concurrent access safety.
  */
 
@@ -20,6 +22,7 @@ import {
   RunState,
   RunSummary,
 } from "../types.js";
+import { readPlain, writeNote } from "./run-notes.js";
 
 /**
  * Maximum retry attempts for atomic operations
@@ -28,6 +31,8 @@ const MAX_RETRIES = 10;
 const RETRY_DELAY_MS = 50;
 /** Source of the events that the runner's code writes (sdk/js/src/state/run-events.ts) */
 const RUNNER_SOURCE = "runner";
+/** Name of the writer in the state file of a run that an agent session records, or took over from the runner */
+const SESSION_WRITER = "session";
 
 /**
  * Error result factories for type-safe error handling
@@ -252,7 +257,41 @@ export class LocalFilesBackend {
   }
 
   /**
-   * Emit a workflow event
+   * Keep what a session says about a run as a note. The runner records such a run
+   * itself, so a note decides no status and changes no state file
+   */
+  private async emitNote(
+    runDir: string,
+    runId: string,
+    type: EventType,
+    buildEvent: (eventId: number, timestamp: string) => FaberEvent
+  ): Promise<EmitEventResult> {
+    const timestamp = this.getTimestamp();
+    try {
+      const { id, file } = await writeNote(runDir, type, (eventId) =>
+        JSON.stringify(buildEvent(eventId, timestamp), null, 2)
+      );
+      return {
+        status: "success",
+        operation: "emit-event",
+        event_id: id,
+        type,
+        run_id: runId,
+        timestamp,
+        event_path: path.join(runDir, file),
+      };
+    } catch (err) {
+      return createEmitEventError(
+        runId,
+        type,
+        `Note not written: ${(err as Error).message}`
+      );
+    }
+  }
+
+  /**
+   * Emit a workflow event: a note when the runner records the run, else a file in the
+   * run's events directory
    */
   async emitEvent(eventData: Partial<FaberEvent>): Promise<EmitEventResult> {
     const { run_id } = eventData;
@@ -276,7 +315,15 @@ export class LocalFilesBackend {
     }
 
     // Readers count a line of this source as a fact, so no caller may claim it
-    if (eventData.source === RUNNER_SOURCE) {
+    const source: unknown = eventData.source;
+    if (source !== undefined && typeof source !== "string") {
+      return createEmitEventError(
+        run_id,
+        eventData.type,
+        "Invalid source: it must be a string"
+      );
+    }
+    if (source?.trim().toLowerCase() === RUNNER_SOURCE) {
       return createEmitEventError(
         run_id,
         eventData.type,
@@ -305,6 +352,30 @@ export class LocalFilesBackend {
       );
     }
 
+    // Build complete event
+    const { type } = eventData;
+    const buildEvent = (eventId: number, timestamp: string): FaberEvent => ({
+      event_id: eventId,
+      type,
+      timestamp,
+      run_id,
+      ...(eventData.phase && { phase: eventData.phase }),
+      ...(eventData.step && { step: eventData.step }),
+      ...(eventData.status && { status: eventData.status }),
+      user: eventData.user || process.env.USER || "unknown",
+      source: eventData.source || "mcp-gateway",
+      ...(eventData.message && { message: eventData.message }),
+      ...(eventData.duration_ms && { duration_ms: eventData.duration_ms }),
+      ...(eventData.metadata && { metadata: eventData.metadata }),
+      ...(eventData.artifacts && { artifacts: eventData.artifacts }),
+      ...(eventData.error && { error: eventData.error }),
+    });
+
+    // The plugin's scripts read events/ of a run that a session records, or took over
+    if (this.isRecordedByRunner(runDir)) {
+      return this.emitNote(runDir, run_id, type, buildEvent);
+    }
+
     // Get next event ID atomically
     let eventId: number;
     try {
@@ -318,24 +389,7 @@ export class LocalFilesBackend {
     }
 
     const timestamp = this.getTimestamp();
-
-    // Build complete event
-    const event: FaberEvent = {
-      event_id: eventId,
-      type: eventData.type,
-      timestamp,
-      run_id,
-      ...(eventData.phase && { phase: eventData.phase }),
-      ...(eventData.step && { step: eventData.step }),
-      ...(eventData.status && { status: eventData.status }),
-      user: eventData.user || process.env.USER || "unknown",
-      source: eventData.source || "mcp-gateway",
-      ...(eventData.message && { message: eventData.message }),
-      ...(eventData.duration_ms && { duration_ms: eventData.duration_ms }),
-      ...(eventData.metadata && { metadata: eventData.metadata }),
-      ...(eventData.artifacts && { artifacts: eventData.artifacts }),
-      ...(eventData.error && { error: eventData.error }),
-    };
+    const event = buildEvent(eventId, timestamp);
 
     // Write event file
     const eventsDir = this.getEventsDir(run_id);
@@ -628,6 +682,35 @@ export class LocalFilesBackend {
           return false;
         }
       });
+  }
+
+  /**
+   * Whether the runner records a run: its event log holds the runner's lines, and no
+   * session took the run over. A log that is not a plain file, or cannot be read, is not
+   * known to be the runner's
+   */
+  private isRecordedByRunner(runDir: string): boolean {
+    const log = path.join(runDir, "events.jsonl");
+    try {
+      // To read a named pipe would wait for ever
+      return fs.statSync(log).isFile() && this.holdsRunnerLines(log) && !this.isTakenOver(runDir);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Whether the state file of a plan-scoped run, {plan-id}/state-{run-suffix}.json, names
+   * a session as its writer. One that cannot be read as a plain JSON file does not
+   */
+  private isTakenOver(runDir: string): boolean {
+    try {
+      const planDir = fs.realpathSync(path.dirname(runDir));
+      const state = readPlain(path.join(planDir, `state-${path.basename(runDir)}.json`));
+      return state !== undefined && JSON.parse(state)?.writer?.name === SESSION_WRITER;
+    } catch {
+      return false;
+    }
   }
 
   /**

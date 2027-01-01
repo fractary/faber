@@ -40,7 +40,10 @@ describe("consolidateEvents", () => {
   ])("leaves a log that the runner wrote as it is, %s", async (_label, takenOver) => {
     const lines = '{"event_id":1,"type":"workflow_start","source":"runner"}\n{"event_id":2,"ty';
     fs.writeFileSync(log, lines);
-    if (takenOver) await backend.emitEvent({ run_id: RUN, type: "step_start" });
+    if (takenOver) {
+      fs.writeFileSync(path.join(base, `${path.dirname(RUN)}/state-${path.basename(RUN)}.json`), '{"writer":{"name":"session"}}');
+      expect(await backend.emitEvent({ run_id: RUN, type: "step_start" })).toMatchObject({ status: "success" });
+    }
 
     const result = await backend.consolidateEvents(RUN);
     expect(result.status).toBe("error");
