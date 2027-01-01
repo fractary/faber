@@ -116,6 +116,48 @@ describe("a run that a session records itself", () => {
     expect(JSON.parse(fs.readFileSync(result.event_path, "utf-8")).source).toBe(source || "mcp-gateway");
   });
 
+  describe("because it took it over from the runner", () => {
+    const RUNNER_LOG = '{"event_id":1,"type":"workflow_start","source":"runner"}\n';
+    const takeOver = (more = {}): void => {
+      fs.writeFileSync(path.join(runs, PLAN_RUN, "events.jsonl"), RUNNER_LOG);
+      fs.writeFileSync(path.join(runs, PLAN, `state-${SUFFIX}.json`), JSON.stringify({
+        record_version: 1, writer: { name: "session", version: "1.0.0" }, run_id: `${PLAN}-run-${SUFFIX}`, plan_id: PLAN, ...more,
+      }));
+    };
+
+    it("has its events in events/, and no detail/", async () => {
+      takeOver();
+      const dir = path.join(runs, PLAN_RUN);
+      const state = fs.readFileSync(path.join(runs, PLAN, `state-${SUFFIX}.json`), "utf-8");
+      const result = await backend.emitEvent({ run_id: PLAN_RUN, type: "step_complete", phase: "build", step: "build-code", user: "casey" });
+      expect(result).toMatchObject({ status: "success", event_id: 1, event_path: path.join(dir, "events", "001-step_complete.json") });
+      expect(fs.readFileSync(result.event_path, "utf-8")).toBe(`{
+  "event_id": 1,
+  "type": "step_complete",
+  "timestamp": "${result.timestamp}",
+  "run_id": "${PLAN_RUN}",
+  "phase": "build",
+  "step": "build-code",
+  "user": "casey",
+  "source": "mcp-gateway"
+}`);
+      expect(fs.readFileSync(path.join(dir, "events", ".next-id"), "utf-8")).toBe("2");
+      expect(fs.readdirSync(path.join(dir, "events")).sort()).toEqual([".next-id", "001-step_complete.json"]);
+      expect(fs.readdirSync(dir).sort()).toEqual(["events", "events.jsonl"]);
+      expect(fs.readFileSync(path.join(dir, "events.jsonl"), "utf-8")).toBe(RUNNER_LOG);
+      expect(fs.readFileSync(path.join(runs, PLAN, `state-${SUFFIX}.json`), "utf-8")).toBe(state);
+    });
+
+    it.skipIf(missing.length > 0)(`passes the plugin's verifier${missing.length ? ` (skipped: no ${missing.join(", no ")} here)` : ""}`, async () => {
+      takeOver({ status: "completed", phases: { build: { status: "completed", steps: { "build-code": { status: "completed" } } } } });
+      await backend.emitEvent({ run_id: PLAN_RUN, type: "step_complete", phase: "build", step: "build-code", status: "completed" });
+      await backend.emitEvent({ run_id: PLAN_RUN, type: "phase_complete", phase: "build", status: "completed" });
+      await backend.emitEvent({ run_id: PLAN_RUN, type: "workflow_complete", status: "completed" });
+      const args = [path.join(SCRIPTS, "validate-state-integrity.sh"), "--run-id", `${PLAN}-run-${SUFFIX}`, "--base-path", runs];
+      expect(JSON.parse(spawnSync("bash", args, { encoding: "utf-8" }).stdout)).toMatchObject({ status: "pass", validated_steps: 1 });
+    });
+  });
+
   it.skipIf(missing.length > 0)(`passes the plugin's verifier${missing.length ? ` (skipped: no ${missing.join(", no ")} here)` : ""}`, async () => {
     const phases = { frame: "frame-fetch", build: "build-code" } as const;
     fs.writeFileSync(path.join(runs, PLAN, "plan.json"), JSON.stringify({
