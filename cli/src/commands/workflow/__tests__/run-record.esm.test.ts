@@ -172,6 +172,7 @@ describe('the record of a run', () => {
       'phase_complete build completed',
       ...emptyPhases('evaluate', 'release'),
       'workflow_complete completed',
+      'checkpoint',
     ]);
     expect(events[0].metadata).toEqual({
       record_version: 1, writer: { name: 'runner', version: SDK_VERSION }, workflow_id: 'completes',
@@ -192,7 +193,9 @@ describe('the record of a run', () => {
       duration_ms: state.phases.build.steps.compile.duration_ms,
       metadata: { attempt: 1, result: 'success', decided_by: 'exit_code', exit_code: 0 },
     });
-    expect(events.at(-1)?.metadata).toEqual({ run_status: 'completed', steps_completed: 2, failure_recoveries: 0 });
+    expect(events.at(-2)?.metadata).toEqual({ run_status: 'completed', steps_completed: 2, failure_recoveries: 0 });
+    // The last line of every stop. Nothing is configured here (detail-archive.esm.test.ts)
+    expect(events.at(-1)?.metadata).toEqual({ detail_archive: { storage: null, archived: false, files: 0 } });
   });
 
   it('matches the schema when a step fails after a retry', async () => {
@@ -226,6 +229,7 @@ describe('the record of a run', () => {
       'step_error build:compile failed',
       'phase_error build failed',
       'workflow_error failed',
+      'checkpoint',
     ]);
     expect(events[7]).toMatchObject({
       metadata: { attempt: 1, result: 'failure', decided_by: 'exit_code', exit_code: 3 },
@@ -247,8 +251,8 @@ describe('the record of a run', () => {
 
     const events = eventLog(planPath);
     expect(events.filter((event) => event.type === 'warning').map((event) => event.metadata)).toEqual([{ code: 'detail_not_ignored' }]);
-    expect(transitions(events).slice(-5)).toEqual([
-      'step_start build:compile started', 'warning', 'step_error build:compile failed', 'phase_error build failed', 'workflow_error failed',
+    expect(transitions(events).slice(-6)).toEqual([
+      'step_start build:compile started', 'warning', 'step_error build:compile failed', 'phase_error build failed', 'workflow_error failed', 'checkpoint',
     ]);
     expect(JSON.stringify(events)).not.toContain('purple-walrus');
     expect(JSON.stringify(events)).not.toContain(root);
@@ -276,6 +280,7 @@ describe('the record of a run', () => {
       'step_error build:compile failed',
       'phase_error build failed',
       'workflow_error failed',
+      'checkpoint',
     ]);
 
     fs.writeFileSync(path.join(root, 'fixed'), '');
@@ -293,6 +298,7 @@ describe('the record of a run', () => {
       'phase_complete build completed',
       ...emptyPhases('evaluate', 'release'),
       'workflow_complete completed',
+      'checkpoint',
     ]);
     expect(events[failed.length].metadata).toEqual(events[0].metadata);
     expect(events[failed.length + 2].metadata).toEqual({ attempt: 2, role: 'maker', kind: 'shell', provider: 'command' });
@@ -348,8 +354,9 @@ describe('the record of a run', () => {
       ...emptyPhases('evaluate'),
       'phase_start release started',
       'approval_request release:ship pending',
+      'checkpoint',
     ]);
-    expect(stopped.at(-1)?.metadata).toEqual({ reasons: ['require_approval_for'] });
+    expect(stopped.at(-2)?.metadata).toEqual({ reasons: ['require_approval_for'] });
 
     await execute(planPath, '--resume', waiting.run_id, '--approve', 'ship');
 
@@ -364,6 +371,7 @@ describe('the record of a run', () => {
       'step_complete release:ship completed',
       'phase_complete release completed',
       'workflow_complete completed',
+      'checkpoint',
     ]);
   });
 
@@ -429,7 +437,7 @@ describe('the record of a run', () => {
     expect(events.filter((event) => event.type === 'step_retry').map((event) => event.metadata)).toEqual([{
       attempt: 2, reason: 'handler_asked_retry', handler: '/diagnose', handler_cost_usd: 0.05, handler_tokens_used: { input: 50, output: 5 },
     }]);
-    expect(events.at(-1)?.metadata).toEqual({
+    expect(events.at(-2)?.metadata).toEqual({
       run_status: 'failed', steps_completed: 0, cost_usd: 0.3, tokens_used: { input: 300, output: 30 }, failure_recoveries: 2,
     });
   });
@@ -482,6 +490,7 @@ describe('the record of a run', () => {
         'phase_complete evaluate completed',
         // Release never runs in an eval
         'checkpoint pending',
+        'checkpoint',
       ],
       [
         'workflow_start started',
@@ -497,6 +506,7 @@ describe('the record of a run', () => {
         'step_complete build:build-implement completed',
         'phase_complete build completed',
         'workflow_complete completed',
+        'checkpoint',
       ],
     ]);
 

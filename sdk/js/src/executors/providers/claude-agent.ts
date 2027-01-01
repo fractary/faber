@@ -240,13 +240,22 @@ export class ClaudeAgentExecutor implements Executor {
     try {
       const { query } = await this.loadAgentSdk();
 
+      // The prompt as the SDK's own user message (SDKUserMessage), which the session does not repeat
+      const sentPrompt = this.substituteVariables(prompt, context);
+      context.onSessionMessage?.({
+        type: 'user',
+        message: { role: 'user', content: sentPrompt },
+        parent_tool_use_id: null,
+        ...(extendedContext.sessionId && { session_id: extendedContext.sessionId }),
+      });
+
       let resultOutput = '';
       let inputTokens = 0;
       let outputTokens = 0;
       let costUsd: number | undefined;
 
       for await (const message of query({
-        prompt: this.substituteVariables(prompt, context),
+        prompt: sentPrompt,
         options: {
           cwd: context.workingDirectory,
           model,
@@ -283,6 +292,7 @@ export class ClaudeAgentExecutor implements Executor {
           ...(permissionMode === 'bypassPermissions' && { allowDangerouslySkipPermissions: true }),
         },
       })) {
+        context.onSessionMessage?.(message);
         if (!started && message.type === 'system' && message.subtype === 'init') {
           const facts = loadedFacts(message);
           if (facts) {

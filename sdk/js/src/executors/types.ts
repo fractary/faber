@@ -109,6 +109,14 @@ export interface ExecutionContext {
 
   /** Run ID for state tracking */
   runId?: string;
+
+  /**
+   * Called with the prompt that is sent and with each message of the step's session,
+   * as soon as it comes. The runner writes them to the transcript in the run's local
+   * detail, and sets this only when the run has one. It never throws. An executor
+   * without a session leaves it: the runner then writes the prompt and the result.
+   */
+  onSessionMessage?: (message: unknown) => void;
 }
 
 // ============================================================================

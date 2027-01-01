@@ -30,6 +30,9 @@ export type {
   RunStepGiven,
   RunGivenCommand,
   RunContextFile,
+  RunStepDetail,
+  RunArchivedAttempt,
+  RunDetailArchiveStop,
 } from './run-state.js';
 export type {
   RunEvent,
@@ -38,6 +41,7 @@ export type {
   RunEventError,
   RunErrorCode,
   RunWarningCode,
+  RunArchiveReason,
   RunApprovalReason,
   RunRetryReason,
   RunStepDecidedBy,
@@ -46,6 +50,8 @@ export type { RunFactField, RunFacts, RunPlugin, RunStepFacts, RunStepLoaded } f
 export { WORKFLOW_ID_FORM, workflowIdForEvent } from './run-events.js';
 export { RunDetail } from './run-detail.js';
 export { mayNameApprover } from './approver-name.js';
-export type { RunDetailOptions } from './run-detail.js';
+export type { RunDetailLog, RunDetailOptions } from './run-detail.js';
+export type { RunDetailArchive, RunDetailArchiveOutcome, RunDetailStorage } from './run-detail-archive.js';
+export { readDetailArchive } from './detail-archive-source.js';
 export type { SessionContext, LoadSessionOptions, SaveSessionOptions } from './session.js';
 export * from './types.js';

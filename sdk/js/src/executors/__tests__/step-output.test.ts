@@ -489,7 +489,7 @@ describe('step output', () => {
         expect(fs.readFileSync(file, 'utf-8')).toBe('committed earlier');
       });
 
-      it('when the folder no longer ignores itself and no other rule does', async () => {
+      it('until a folder that no longer ignores itself does so again', async () => {
         const runState = newRun();
         fs.mkdirSync(detailDir(runState), { recursive: true });
         fs.writeFileSync(path.join(detailDir(runState), '.gitignore'), '');

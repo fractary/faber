@@ -1,0 +1,146 @@
+{
+  "record_version": 1,
+  "writer": {
+    "name": "runner",
+    "version": "2.5.6"
+  },
+  "run_id": "acme-widgets-9-run-2030-03-06T10-00-00Z",
+  "plan_id": "acme-widgets-9",
+  "work_id": "9",
+  "workflow_id": "widgets-release",
+  "status": "completed",
+  "current_phase": "release",
+  "current_step_id": "release:ship",
+  "phases": {
+    "frame": {
+      "status": "skipped",
+      "enabled": false,
+      "steps": {},
+      "retry_count": 0
+    },
+    "architect": {
+      "status": "skipped",
+      "enabled": false,
+      "steps": {},
+      "retry_count": 0
+    },
+    "build": {
+      "status": "completed",
+      "steps": {
+        "compile": {
+          "status": "completed",
+          "started_at": "2030-03-06T10:00:01.000Z",
+          "attempts": 1,
+          "role": "maker",
+          "kind": "shell",
+          "provider": "command",
+          "result": "success",
+          "completed_at": "2030-03-06T10:00:02.000Z",
+          "duration_ms": 900,
+          "detail": {
+            "archived": true,
+            "storage": "run-detail"
+          }
+        },
+        "implement": {
+          "status": "completed",
+          "started_at": "2030-03-06T10:00:02.000Z",
+          "attempts": 1,
+          "role": "maker",
+          "kind": "agent",
+          "harness": "claude-code",
+          "provider": "claude-agent",
+          "model": "claude-sonnet-5",
+          "session_id": "00000000-0000-4000-8000-000000000001",
+          "given": {
+            "command": null,
+            "context_files": [
+              {
+                "path": "CLAUDE.md",
+                "hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+              }
+            ]
+          },
+          "result": "success",
+          "completed_at": "2030-03-06T10:04:02.000Z",
+          "duration_ms": 240000,
+          "cost_usd": 0.5,
+          "tokens_used": {
+            "input": 30000,
+            "output": 4000
+          },
+          "detail": {
+            "archived": true,
+            "storage": "run-detail"
+          }
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-06T10:00:01.000Z",
+      "completed_at": "2030-03-06T10:04:02.000Z"
+    },
+    "evaluate": {
+      "status": "completed",
+      "steps": {
+        "test": {
+          "status": "completed",
+          "started_at": "2030-03-06T11:00:01.000Z",
+          "attempts": 2,
+          "role": "maker",
+          "kind": "shell",
+          "provider": "command",
+          "result": "success",
+          "completed_at": "2030-03-06T11:00:08.000Z",
+          "duration_ms": 6500,
+          "detail": {
+            "archived": true,
+            "storage": "run-detail"
+          }
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-06T11:00:01.000Z",
+      "completed_at": "2030-03-06T11:00:08.000Z"
+    },
+    "release": {
+      "status": "completed",
+      "steps": {
+        "ship": {
+          "status": "completed",
+          "approved_at": "2030-03-06T12:00:01.000Z",
+          "approved_by": "jdoe",
+          "started_at": "2030-03-06T12:00:01.000Z",
+          "attempts": 1,
+          "role": "maker",
+          "kind": "shell",
+          "provider": "command",
+          "result": "success",
+          "completed_at": "2030-03-06T12:00:04.000Z",
+          "duration_ms": 2800,
+          "detail": {
+            "archived": true,
+            "storage": "run-detail"
+          }
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-06T11:00:09.000Z",
+      "completed_at": "2030-03-06T12:00:04.000Z"
+    }
+  },
+  "steps_completed": [
+    "build:compile",
+    "build:implement",
+    "evaluate:test",
+    "release:ship"
+  ],
+  "artifacts": {},
+  "started_at": "2030-03-06T10:00:00.000Z",
+  "updated_at": "2030-03-06T12:00:06.000Z",
+  "completed_at": "2030-03-06T12:00:05.000Z",
+  "cost_usd": 0.5,
+  "tokens_used": {
+    "input": 30000,
+    "output": 4000
+  }
+}

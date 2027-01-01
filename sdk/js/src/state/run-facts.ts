@@ -13,9 +13,11 @@
  */
 
 import type { HarnessType } from '../executors/types.js';
-import { workflowIdForEvent } from './run-events.js';
+import { isStepId } from '../paths.js';
+import { isEventPhase, workflowIdForEvent } from './run-events.js';
 import type {
   RunContextFile,
+  RunDetailArchiveStop,
   RunGivenCommand,
   RunHarness,
   RunStepGiven,
@@ -47,6 +49,7 @@ export const RUN_FACT_FIELDS = [
   'loaded.plugins.commit',
   'loaded.skills',
   'user',
+  'detail_archive.attempts',
 ] as const;
 export type RunFactField = (typeof RUN_FACT_FIELDS)[number];
 
@@ -69,10 +72,12 @@ export const FACT_FORMS = {
   /** A path relative to the run's root. No part of it is `.` or `..` */
   path: /^\.?[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}(\/\.?[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}){0,19}$/,
   user: /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/,
+  /** The name of a storage in the project's config. Never its address or its folder */
+  storage: /^[a-z0-9][a-z0-9_-]{0,63}$/,
 } as const;
 
 /** The most entries a list keeps */
-export const FACT_LIMITS = { plugins: 100, skills: 500, inheritance_chain: 50, context_files: 20 } as const;
+export const FACT_LIMITS = { plugins: 100, skills: 500, inheritance_chain: 50, context_files: 20, attempts: 500 } as const;
 
 /** The harnesses a record can name. It does not compile when one of the two types has another */
 const HARNESSES: Record<HarnessType, true> & Record<RunHarness, true> = { 'claude-code': true, opencode: true, codex: true, api: true };
@@ -236,4 +241,18 @@ export function writableLoaded(loaded: RunStepLoaded, leaveOut: LeaveOut): RunSt
 /** The name of a user, when it is in its form */
 export function writableUser(name: string | null | undefined, leaveOut: LeaveOut): string | null {
   return token(name, FACT_FORMS.user, 'user', leaveOut);
+}
+
+/** The name of a storage when it is in its form, or null */
+export function writableStorageName(name: unknown): string | null {
+  return typeof name === 'string' && FACT_FORMS.storage.test(name) ? name : null;
+}
+
+/** What a stop archived, without the attempts of steps that the log cannot name: another phase, or an ID from before IDs were checked. Cut to the limit */
+export function writableArchiveStop(stop: RunDetailArchiveStop, leaveOut: LeaveOut): RunDetailArchiveStop {
+  const { storage, archived, files, attempts } = stop;
+  if (!attempts) return { storage, archived, files };
+  const named = attempts.filter(({ phase, step }) => isEventPhase(phase) && isStepId(step));
+  if (named.length < attempts.length || named.length > FACT_LIMITS.attempts) leaveOut('detail_archive.attempts');
+  return { storage, archived, files, attempts: named.slice(0, FACT_LIMITS.attempts) };
 }

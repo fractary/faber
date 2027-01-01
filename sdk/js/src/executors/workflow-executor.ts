@@ -49,6 +49,9 @@ import type { RunHarness, RunStateStore, RunStatus } from '../state/run-state.js
 import type { RunStepFacts } from '../state/run-facts.js';
 import type { RunApprovalReason, RunErrorCode, RunWarningCode } from '../state/run-events.js';
 import { RunDetail } from '../state/run-detail.js';
+import type { RunDetailLog } from '../state/run-detail.js';
+import { ARCHIVE_TIMEOUT_MS, archiveRunDetail } from '../state/run-detail-archive.js';
+import type { RunDetailArchive, RunDetailArchiveOutcome, RunStepAttempt } from '../state/run-detail-archive.js';
 
 // ============================================================================
 // Types
@@ -155,9 +158,21 @@ export interface WorkflowExecuteOptions {
   onFailureHandler?: (phase: string, step: WorkflowStep, handler: string, result: ExecutorResult) => void;
   /**
    * Callback for a warning: about how the run is configured, given before any
-   * step runs, or that the run's local detail or event log is not saved
+   * step runs, or that the run's local detail or event log is not saved, or its
+   * detail not archived
    */
   onWarning?: (message: string) => void;
+
+  /**
+   * Where the run's local detail is sent at each stop, when the project names a
+   * storage for it: `readDetailArchive` finds it. Without it, or without
+   * `runState`, no detail leaves the machine. Nothing about it fails the run
+   */
+  detailArchive?: RunDetailArchive;
+  /** Longest that the archive of one stop may take, in milliseconds (default 120000). A file that is being read is read to its end */
+  detailArchiveTimeoutMs?: number;
+  /** Callback at each stop of a run with run state, with what was archived. What it throws is ignored */
+  onDetailArchive?: (outcome: RunDetailArchiveOutcome) => void;
 }
 
 /** A reason a step needs a person's approval */
@@ -337,8 +352,11 @@ export class WorkflowExecutor {
       options.onWarning?.(message);
     };
     const warn = (message: string, code: RunWarningCode, steps?: number): void => {
-      report(message);
-      runState?.recordWarning(code, steps);
+      try {
+        report(message);
+      } finally {
+        runState?.recordWarning(code, steps);
+      }
     };
     // The log writes its own warning about this, once it can be written again
     runState?.onEventWriteFailure(() =>
@@ -357,11 +375,21 @@ export class WorkflowExecutor {
       workingDirectory: options.workingDirectory || process.cwd(),
       onWarning: warn,
     });
+    // At every stop, once its state is saved, the run's detail goes to the storage the caller names
+    const ran: RunStepAttempt[] = [];
+    const archiveDetail = async (): Promise<void> => {
+      if (!runState || !detail) return;
+      const timeoutMs = options.detailArchiveTimeoutMs ?? ARCHIVE_TIMEOUT_MS;
+      const outcome = await archiveRunDetail(runState, detail, options.detailArchive, { ran, timeoutMs, onWarning: report });
+      // It can be an async function too
+      void Promise.resolve(found(() => options.onDetailArchive?.(outcome))).catch(() => undefined);
+    };
     let bypass: string[];
     try {
       bypass = this.checkPermissionModes(workflow, options, cliOverrides);
     } catch (error) {
       runState?.finish(error instanceof Error ? error.message : String(error), 'unknown_permission_mode');
+      await archiveDetail();
       throw error;
     }
     if (bypass.length > 0) warn(bypassWarning(bypass), 'permissions_bypassed', bypass.length);
@@ -520,9 +548,12 @@ export class WorkflowExecutor {
           const facts = this.stepFacts(step, phaseName, workflow, attemptConfig, context);
           context.sessionId = facts.session_id;
           runState?.startStep(phaseName, step.id, facts);
+          if (runState) ran.push({ phase: phaseName, step: step.id, attempt: runState.stepAttempts(phaseName, step.id) });
+          // A shell step keeps its output instead
+          const transcript = facts.kind === 'agent' ? detail?.transcript(phaseName, step.id) : undefined;
           const attemptStartTime = Date.now();
           try {
-            result = await this.dispatchStep(step, phaseName, workflow, attemptConfig, context);
+            result = await this.dispatchWithTranscript(transcript, step, phaseName, workflow, attemptConfig, context);
           } catch (error) {
             detail?.writeStepFile(phaseName, step.id, 'error.txt', error instanceof Error ? error.message : String(error));
             runState?.finishStep(phaseName, step.id, {
@@ -533,6 +564,7 @@ export class WorkflowExecutor {
             });
             runState?.finishPhase(phaseName);
             runState?.finish(`Step ${phaseName}:${step.id} failed: ${EXECUTOR_THREW}`, 'step_failed');
+            await archiveDetail();
             throw error;
           }
           // The step's own FABER response block decides its status
@@ -638,10 +670,12 @@ export class WorkflowExecutor {
     }
 
     if (awaitingApproval) {
+      const durationMs = Date.now() - startTime;
+      await archiveDetail();
       return {
         status: 'awaiting_approval',
         phases: phaseResults,
-        duration_ms: Date.now() - startTime,
+        duration_ms: durationMs,
         steps_completed: totalStepsCompleted,
         steps_total: totalSteps,
         awaiting_approval: awaitingApproval,
@@ -657,11 +691,13 @@ export class WorkflowExecutor {
     }
 
     const runStatus = runState?.finish(workflowFailed ? workflowError : undefined, workflowErrorCode);
+    const durationMs = Date.now() - startTime;
+    await archiveDetail();
 
     return {
       status: workflowFailed ? 'failed' : 'completed',
       phases: phaseResults,
-      duration_ms: Date.now() - startTime,
+      duration_ms: durationMs,
       steps_completed: totalStepsCompleted,
       steps_total: totalSteps,
       ...(warnings.length > 0 && { warnings }),
@@ -712,6 +748,37 @@ export class WorkflowExecutor {
       ...(session?.acceptsSessionId && { session_id: randomUUID() }),
       given: givenFacts(step.prompt, context.workingDirectory, runtimeConfig.plugins, session?.files),
     };
+  }
+
+  /**
+   * Run a step whose session has a transcript, if it has one. An executor that
+   * hands over no message, such as one that calls a model's API, gets a transcript
+   * of two lines: what it was asked, and what it returned.
+   */
+  private async dispatchWithTranscript(
+    transcript: RunDetailLog | undefined,
+    step: WorkflowStep,
+    phaseName: string,
+    workflow: {
+      executor?: StepExecutorConfig;
+      phase_executors?: Partial<Record<string, StepExecutorConfig>>;
+    },
+    runtimeConfig: StepRuntimeConfig,
+    context: ExecutionContext & ClaudeAgentExecuteOptions,
+  ): Promise<ExecutorResult> {
+    let result: ExecutorResult | undefined;
+    try {
+      result = await this.dispatchStep(step, phaseName, workflow, runtimeConfig, { ...context, onSessionMessage: transcript?.append });
+      return result;
+    } finally {
+      if (transcript?.count === 0) {
+        const config = found(() => this.routeStep(step, phaseName, workflow, runtimeConfig));
+        const model = result?.metadata?.model ?? config?.model ?? runtimeConfig.model ?? null;
+        transcript.append({ type: 'request', provider: config?.provider ?? null, model, prompt: step.prompt });
+        // An executor that threw returned nothing. What it threw is in error.txt
+        transcript.append({ type: 'response', status: result?.status ?? 'failure', output: result?.output ?? '' });
+      }
+    }
   }
 
   /**
@@ -984,7 +1051,9 @@ export class WorkflowExecutor {
       );
       // The step's session had its ID already, so the handler's session gets one of its own
       const context = { ...failed.context, stepName: handlerStep.name, runtimeConfig, sessionId: undefined };
-      const result = await this.dispatchStep(handlerStep, failed.phaseName, failed.workflow, runtimeConfig, context);
+      // Beside the transcript of the attempt that failed
+      const transcript = failed.detail?.transcript(failed.phaseName, failed.step.id, 'handler-transcript.jsonl');
+      const result = await this.dispatchWithTranscript(transcript, handlerStep, failed.phaseName, failed.workflow, runtimeConfig, context);
       return applyStepResponse(result);
     } catch (error) {
       return {

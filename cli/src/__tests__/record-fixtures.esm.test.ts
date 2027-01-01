@@ -57,6 +57,17 @@ function filesUnder(dir: string, prefix = ''): string[] {
   });
 }
 
+/** Where a schema refuses a value, each place once */
+function refused(schema: string, value: unknown) {
+  const all = new Ajv({ strict: true, allowUnionTypes: true, validateFormats: false, allErrors: true });
+  const validate = all.compile({ ...readJson(path.join(SCHEMAS, schema)), $id: undefined });
+  validate(value);
+  return [...new Set((validate.errors ?? [])
+    // A nullable object is an anyOf, whose other branch asks for null
+    .filter((error) => !['if', 'anyOf'].includes(error.keyword) && error.params.type !== 'null')
+    .map((error) => error.instancePath))];
+}
+
 describe('the plan schema', () => {
   it('has an equal copy in the CLI, which ships it', () => {
     expect(readJson(path.join(REPO_ROOT, 'cli', 'schemas', 'plan.schema.json'))).toEqual(readJson(path.join(SCHEMAS, 'plan.schema.json')));
@@ -142,7 +153,19 @@ describe('the sample records', () => {
       expect({ id, ...factsOf(saved), user: saved.approved_by }).toEqual({ id, ...factsOf(event.metadata), user: approved.get(id)?.user });
     }
 
-    const ending = events.at(-1);
+    // So is where the detail of each step's latest attempt is, by the last stop that handled it
+    const stops = events.flatMap((event) => event.metadata?.detail_archive ?? []);
+    const handled = new Map(stops.flatMap((stop) => (stop.attempts ?? []).map((each: { phase: string; step: string; attempt: number; archived: boolean }) =>
+      [`${each.phase}:${each.step}:${each.attempt}`, { archived: each.archived, storage: stop.storage }] as const)));
+    for (const [id] of started) {
+      const [phase, step] = id.split(':');
+      const { attempts, detail } = state.phases[phase].steps[step];
+      expect({ id, detail }).toEqual({ id, detail: handled.get(`${id}:${attempts}`) });
+    }
+
+    // A stop that archived has that on its last line, after the line that says how it stopped and a warning
+    if (stops.length > 0) expect(events.at(-1).metadata.detail_archive).toEqual(stops.at(-1));
+    const ending = events.filter((event) => !event.metadata?.detail_archive && event.metadata?.code !== 'detail_not_archived').at(-1);
     if (['completed', 'failed'].includes(state.status) && state.writer.name === 'runner') {
       const { status: run_status, steps_completed: done, cost_usd, tokens_used, failure_recoveries = [] } = state;
       expect(ending.metadata).toEqual({ run_status, steps_completed: done.length, cost_usd, tokens_used, failure_recoveries: failure_recoveries.length });
@@ -237,12 +260,6 @@ describe('the sample records', () => {
   });
 
   it('hold text in the place of each kind of fact, and every one is refused', () => {
-    const all = new Ajv({ strict: true, allowUnionTypes: true, validateFormats: false, allErrors: true });
-    const refused = (schema: string, value: unknown) => {
-      const validate = all.compile({ ...readJson(path.join(SCHEMAS, schema)), $id: undefined });
-      validate(value);
-      return [...new Set((validate.errors ?? []).filter((error) => error.keyword !== 'if' && error.keyword !== 'anyOf' && error.keyword !== 'type').map((error) => error.instancePath))];
-    };
     const [stateEntry, logEntry] = index.filter((entry) => entry.path.startsWith('hostile/acme-widgets-17/'));
 
     const step = '/phases/build/steps/implement';
@@ -263,6 +280,30 @@ describe('the sample records', () => {
       ['/user'],
       ['/user'],
       ['/metadata/field'],
+    ]);
+  });
+
+  it('hold text, folders and addresses where the archive of a run\'s detail goes, and every one is refused', () => {
+    const [stateEntry, logEntry] = index.filter((entry) => entry.path.startsWith('hostile/acme-widgets-18/'));
+    expect(refused('state.schema.json', readJson(path.join(FIXTURES, stateEntry.path)))).toEqual([
+      'step-a/detail/storage', 'step-b/detail/storage', 'step-c/detail/storage', 'step-d/detail/storage', 'step-e/detail/archived', 'step-f/detail',
+    ].map((field) => `/phases/build/steps/${field}`));
+
+    const log = readLog(path.join(FIXTURES, logEntry.path));
+    expect((logEntry.invalid_lines ?? []).map((line) => refused('event.schema.json', log[line - 1]))).toEqual([
+      ...Array.from({ length: 4 }, () => ['/metadata/detail_archive/storage']),
+      ['/metadata/detail_archive/archived'],
+      ['/metadata/detail_archive/files'],
+      ['/metadata/detail_archive'],
+      ['/metadata/detail_archive/attempts/0/step'],
+      ['/metadata/detail_archive/attempts/0'],
+      // Only a checkpoint says what was archived
+      ['/metadata/detail_archive'],
+      ['/metadata/reason'],
+      ['/metadata'],
+      ['/metadata/code'],
+      // A reason of the archive is none for a retry
+      ['/metadata/reason'],
     ]);
   });
 

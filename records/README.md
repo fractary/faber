@@ -20,7 +20,7 @@ Most text in a record comes from outside: work item titles, prompts, messages. T
 
 ### The event log
 
-The runner writes one line to `{run_suffix}/events.jsonl`, beside the state file, at every transition of a run: the run, a phase or a step attempt starts or ends, a step runs again, an approval is asked for or given, and a warning. It writes the line after it has saved the state. The writer is `sdk/js/src/state/run-events.ts`.
+The runner writes one line to `{run_suffix}/events.jsonl`, beside the state file, at every transition of a run: the run, a phase or a step attempt starts or ends, a step runs again, an approval is asked for or given, and a warning. Each stop of the run ends with a line that says what of its detail was archived ([Detail](#detail)). It writes the line after it has saved the state. The writer is `sdk/js/src/state/run-events.ts`.
 
 - **Only a line with `source: "runner"` counts as a fact,** and only when it matches the schema. An agent session writes files of its own in `{run_suffix}/events/`. Their IDs count separately.
 - **No content, but names and facts.** The names of phases, steps, handlers and the workflow are the workflow's own, as in the state file. A step's ID starts with a lower-case letter and holds only lower-case letters, digits and hyphens: the CLI plans no workflow with another, and the runner starts no run with one. A run from before that check can have one (see below). The facts of a run and its steps are tokens of a fixed form ([Facts](#facts)). Everything else in a line is written by code: IDs, times, statuses, numbers, and codes and sentences from fixed lists. It leaves out `message` and `artifacts`, has `user` on `approval_granted` only, and an `error` never quotes the step. The state file may keep a failed step's own `message`; an event does not.
@@ -38,19 +38,21 @@ The runner writes one line to `{run_suffix}/events.jsonl`, beside the state file
 | `step_complete`, `step_error` | `completed`, `failed` | `attempt`, `result`, `decided_by`, `exit_code` of a command, `cost_usd`, `tokens_used`, and `loaded`. The attempt's `duration_ms` is beside `metadata` |
 | `step_complete` | `skipped` | Nothing: a step of a phase that is disabled |
 | `step_retry` | None | `attempt` that will run, `reason`, and for an `on_failure` handler that ran `handler`, `handler_cost_usd` and `handler_tokens_used` |
-| `approval_request` | `pending` | `reasons`. The run stops, and this is its last line until it is resumed |
+| `approval_request` | `pending` | `reasons`. The run stops. Until it is resumed, only the lines about its archive come after this one |
 | `approval_granted` | `completed` | Nothing. `user` is beside `metadata`: who approved, when the record has the name |
 | `workflow_complete`, `workflow_error` | `completed`, `failed` | `run_status`, `steps_completed`, `cost_usd`, `tokens_used` and `failure_recoveries` of the whole run |
 | `checkpoint` | `pending` | The same, for a run that stopped `paused` |
-| `warning` | None | `code`, `steps` when it is about a number of steps, and `field` when it is about a fact |
+| `checkpoint` | None | `detail_archive`: what this stop archived. It is the last line of every stop ([Detail](#detail)) |
+| `warning` | None | `code`, `steps` when it is about a number of steps, `field` when it is about a fact, and `reason` when detail is not archived |
 
 | Field | Values |
 |---|---|
 | `decided_by` | `exit_code`, `response_block`, `no_block`, `invalid_block` (a block whose status is unknown), `executor_error` |
-| `reason` | `on_failure_retry`, `handler_asked_retry` |
+| `reason` of a `step_retry` | `on_failure_retry`, `handler_asked_retry` |
+| `reason` of a `warning` | `config_not_readable`, `source_name_form`, `source_not_found`, `source_not_usable`, `local_source_not_ignored`, `local_source_in_detail`, `read_failed`, `write_failed`, `timeout` ([Detail](#detail)) |
 | `reasons` | `require_approval_for`, `phase_require_approval`, `pause_before_release` |
-| `code` of a warning | `detail_not_ignored`, `detail_not_written`, `permissions_bypassed`, `events_not_written`, `fact_not_written` |
-| `field` of a warning | The fact's name, as in [Facts](#facts): `model`, `plugins.commit`, `loaded.skills`, `user` and so on. Never its value |
+| `code` of a warning | `detail_not_ignored`, `detail_not_written`, `transcript_not_written`, `detail_not_archived`, `permissions_bypassed`, `events_not_written`, `fact_not_written` |
+| `field` of a warning | The fact's name, as in [Facts](#facts): `model`, `plugins.commit`, `loaded.skills`, `user` and so on, or `detail_archive.attempts`. Never its value |
 | `error.code` of a step | `exit_code`, `reported_failure`, `pending_input`, `no_response_block`, `invalid_response_block`, `executor_error`, `step_failed` (the program that ran the step did not say how its result was decided) |
 | `error.code` of a phase or a run | `step_failed`, `steps_failed`, `budget_spent`, `unknown_permission_mode`, `run_failed` |
 
@@ -98,9 +100,71 @@ Only a regular file of at most 10 MiB is hashed. A command file or a context fil
 | Session ID | A UUID in lower case |
 | Path | Relative, at most 20 parts of at most 101 characters: letters, digits, `.`, `_` and `-`. No part is `.` or `..` |
 | User | `^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$` |
+| Storage name | `^[a-z0-9][a-z0-9_-]{0,63}$` |
 | Entry of `inheritance_chain` | As `workflow_id` |
 
-A list holds at most 100 `plugins`, 500 `skills`, 50 entries of `inheritance_chain` and 20 `context_files`.
+A list holds at most 100 `plugins`, 500 `skills`, 50 entries of `inheritance_chain`, 20 `context_files` and 500 `attempts` of a `detail_archive`.
+
+### Detail
+
+What a run's steps printed and said is not in the record. It can hold anything, a secret too, so it is in the run's local detail, `{run_suffix}/detail/`, which git never carries. The folder holds a `.gitignore` with `*`, and every file is made only after git confirmed that it ignores it. The steps of a run can change the folder, so the runner looks at the `.gitignore` before each write and at every stop: when the rule is gone it is put back, with a `detail_not_ignored` warning. The runner follows no link in the folder, and does not write to what is not a plain file. It cannot prevent that a session stages a file by force, or while the rule is gone. The record says whether the detail can be read elsewhere. The writers are `run-detail.ts` and `run-detail-archive.ts` in `sdk/js/src/state/`.
+
+| File in `detail/` | Holds |
+|---|---|
+| `steps/{phase}.{step-id}.{attempt}/transcript.jsonl` | The session of an agent step's attempt |
+| `steps/{phase}.{step-id}.{attempt}/handler-transcript.jsonl` | The session of the `on_failure` handler that ran after the attempt failed |
+| `steps/{phase}.{step-id}.{attempt}/output.txt` | All that a shell step printed. It has no transcript |
+| `errors.json`, `error.txt`, `step-context.json`, `handler-error.txt` in the same folder | What is known of a failure |
+| `.archive.json` | What is in storage: size and SHA-256 of each file. It stays on the machine, like `.gitignore` |
+
+Step notes, which the spec places in `detail/notes/`, are not written yet: the Event Gateway's tool `fractary_faber_event_emit` still writes a session's events to `{run_suffix}/events/`. Whatever a `detail/` folder holds is archived with the rest.
+
+In a folder's name, each character of the step's ID that is not a letter, a digit, `_`, `.` or `-` is `_`. Only an ID from before IDs were checked has one.
+
+**Transcripts.** Each line is one JSON value, written as soon as it is known, so a crash keeps the lines before it.
+
+- A session of the Claude Agent SDK: the first line is the prompt that was sent, in the SDK's form of a user message (`{"type":"user","message":{"role":"user","content":…},"parent_tool_use_id":null}`, with `session_id` when the runner chose the session's ID). Every other line is a message of the session, as the SDK gave it. Its form is the SDK's own and can change with it.
+- An executor that hands over no message, such as one that calls a model's API: two lines, `{"type":"request","provider":…,"model":…,"prompt":…}` and `{"type":"response","status":…,"output":…}`. The prompt is the step's own, before the executor changes it. An executor that threw has the status `failure` and an empty `output`, and its message is in `error.txt`.
+- `{"type":"not_written","reason":"not_json"}` stands for a message that JSON has no form for.
+
+When a line cannot be added midway, because the file is gone or is no longer a plain one, no line comes after it, and the log has a `warning` with the code `transcript_not_written`, once while the command runs.
+
+**The archive.** A project can name a storage for detail: `faber.runs.detail_archive` in `.fractary/config.yaml` is the name of an entry under `file.handlers`. At every stop (the run completes, fails, pauses, waits for an approval, or ends early) the runner sends each file that is new or has changed, once the state of the stop is saved. Nothing is deleted, here or in storage. The key of a file, under the storage's own prefix or folder, is:
+
+```
+runs/{plan_id}/{run_suffix}/detail/{path in detail/, with forward slashes}
+```
+
+| Field | Where | What it says |
+|---|---|---|
+| `detail` | A step in the state file | `{archived, storage}` for the step's latest attempt, set at a stop. Absent until the run stops after the attempt, for a step that never ran, and in a record from before this was written. A later stop without storage does not take back what an earlier one archived |
+| `detail_archive` | `metadata` of the `checkpoint` that ends a stop | `{storage, archived, files, attempts}` |
+
+- **`storage`** is the name in the project's config, never an address. It is `null` when the project names none, and when the name is not in its form.
+- **`archived`** is true only when there is at least one file, of the attempt or of the whole run, and all of them are in storage. For the whole run it is also false when the state file says of any step that its detail is not archived, such as one whose detail was lost with another machine.
+- **`files`** is the number of files that this stop sent.
+- **`attempts`** lists the attempts that ran since the last stop, earlier ones that still had files to send, and earlier ones of a step whose state did not say yet that its detail is archived, such as after an archive that was cut off, each as `{phase, step, attempt, archived}`. An attempt can be in the lists of several stops: the last one counts. It is absent when no storage is configured. An attempt that a log does not list is not known to be archived. Only attempts that the state file counts are listed, of FABER's five phases. What is left out (a step whose ID is not in FABER's form, files in a folder of no such attempt, and what is over the limit of the list) comes with a `fact_not_written` warning for `detail_archive.attempts`.
+- **The line is the last one of its stop, so a reader that takes a log's last line for the run's outcome must skip it.** It comes after `workflow_complete`, `workflow_error`, `approval_request` or the `checkpoint` of a paused run, and after the warnings about the archive. Tell it from the other `checkpoint` by `detail_archive`, which no other line has. A run that was killed, or whose log could not be written, can lack it.
+
+When detail is not all in storage although one is configured, the run goes on as if it was, and a `warning` with the code `detail_not_archived` names the first `reason`, or `timeout` when the time was over:
+
+| `reason` | What happened |
+|---|---|
+| `config_not_readable` | The project's config cannot be read, so it may name a storage. `storage` is `null` |
+| `source_name_form` | The name is not in its form. `storage` is `null` |
+| `source_not_found` | The config has no entry with the name |
+| `source_not_usable` | The entry's settings are not complete, name a variable that is not set, ask for a place that FABER cannot reach (such as an `endpoint`), or have a type that cannot hold detail |
+| `local_source_not_ignored` | The storage is a folder in a git work tree, and git did not confirm that it ignores the files there. Or, in any folder, something in the way of a file is a link, a file with a second name, or not a plain file |
+| `local_source_in_detail` | The storage is a folder in the detail it would hold, or that folder itself |
+| `read_failed` | A file or a folder could not be read, `detail/` is a link, a folder was swapped while it was read, or folders are more than 32 deep. The other files are still sent |
+| `write_failed` | The storage did not take a file. The package for a cloud storage may be missing. The other files are still sent |
+| `timeout` | The stop's archive took longer than it may, 120 seconds. What was not looked at counts as not archived. If the run is resumed, its next stop sends the rest |
+
+The time limit counts from the start of a stop's archive, with the listing of files, and is checked before each file is read and before it is sent. A write that storage does not answer ends at the limit. What the runner does itself is not interrupted: the read of one file, a question to git (10 seconds at most), and a write to a local folder.
+
+**A completed run has no later stop.** It cannot be resumed, and no command sends its detail afterwards: what its last stop did not archive is only on the machine.
+
+**What the record cannot know.** The runner trusts its list in `detail/.archive.json` and reads nothing back from storage. When a step forged the list, or someone removed files from storage between two stops, the record says `archived: true` of detail that is not there.
 
 ### What the schemas do not check
 
@@ -143,12 +207,12 @@ Each folder is laid out as a runs folder (`.fractary/faber/runs/`), so a reader 
 
 | Folder | Holds |
 |---|---|
-| `version-1/` | The current shape: runs of two plans. `acme-widgets-7` has five runs, from before facts were written. One completed after an approval, one failed after a retry, one waits for an approval, and one stopped while a step ran: the `-2` at the end of its name means it started in the same second as another. The fifth, of 15:00, is a run that a session took over, so its writer is `session`. Each has the event log the runner would have written. The log of the fifth ends with the failed test: the runner was killed while the step's `on_failure` handler ran, and what the session did afterwards is in no line. `acme-widgets-8`, whose plan is not here, has one run with every fact: shell and agent steps, a retry, a step on a plain API, a validator, a model and a skill name that were left out, an approval by `jdoe`, and another `workflow_hash` after the resume |
+| `version-1/` | The current shape: runs of three plans. `acme-widgets-7` has five runs, from before facts were written. One completed after an approval, one failed after a retry, one waits for an approval, and one stopped while a step ran: the `-2` at the end of its name means it started in the same second as another. The fifth, of 15:00, is a run that a session took over, so its writer is `session`. Each has the event log the runner would have written. The log of the fifth ends with the failed test: the runner was killed while the step's `on_failure` handler ran, and what the session did afterwards is in no line. `acme-widgets-8`, whose plan is not here, has one run with every fact: shell and agent steps, a retry, a step on a plain API, a validator, a model and a skill name that were left out, an approval by `jdoe`, and another `workflow_hash` after the resume. `acme-widgets-9`, whose plan is not here either, has one run that archived its detail at three stops: it failed and its storage did not take one file, then it waited for an approval, then it completed. Each step says where its detail is |
 | `version-0/` | The same shape without `record_version` and `writer`: a failed and a completed CLI run, a plugin run with its `sessions` and its `events/` folder, and a plugin run that names its writer, `session`. The failed run's `error` holds step output, as it did before version 1 |
 | `phases-as-list/` | An older shape: `phases` and `steps` are lists, with `current_step`, `sessions` and `work_items` |
 | `plugin-state-schema/` | The shape of the state schema the plugin had before this folder existed |
 | `org-project-uuid/` | The older layout `{org}/{project}/{uuid}/` with the Event Gateway's `state.json`, `metadata.json` and `events/`. Events 5 to 8 are as agent sessions wrote them by hand: without `source`, two without `event_id`, and one of a type that is not in the list. `events.jsonl` is that folder as the gateway consolidates it |
-| `hostile/` | Version 1 records a careless reader would trust. One is valid, and its text is hard to handle: markup, terminal escape sequences, orders to the reader, paths, ref names, hidden characters, half of a surrogate pair, very long strings, and keys such as `__proto__` (`acme-widgets-13`). Also a record whose IDs are not in FABER's forms, which is not valid (`acme-widgets-14`), and a valid one whose `run_id` and `plan_id` name another run than its file and folder (`acme-widgets-15`). The run `acme-widgets-16` failed, and its event log is hard to read: a line of another source and a line with text that the runner never writes both say that it passed, a line with text in the place of a token count and a line whose step ID is a sentence say so too, two IDs occur twice, one is out of order, one line is a list, and the last line is cut off. The run `acme-widgets-17` has text in the place of facts, in its state file and its log: markup, orders to the reader, folders, and a user on a line that may have none |
+| `hostile/` | Version 1 records a careless reader would trust. One is valid, and its text is hard to handle: markup, terminal escape sequences, orders to the reader, paths, ref names, hidden characters, half of a surrogate pair, very long strings, and keys such as `__proto__` (`acme-widgets-13`). Also a record whose IDs are not in FABER's forms, which is not valid (`acme-widgets-14`), and a valid one whose `run_id` and `plan_id` name another run than its file and folder (`acme-widgets-15`). The run `acme-widgets-16` failed, and its event log is hard to read: a line of another source and a line with text that the runner never writes both say that it passed, a line with text in the place of a token count and a line whose step ID is a sentence say so too, two IDs occur twice, one is out of order, one line is a list, and the last line is cut off. The run `acme-widgets-17` has text in the place of facts, in its state file and its log: markup, orders to the reader, folders, and a user on a line that may have none. The run `acme-widgets-18` has markup, orders, folders and addresses where its files say what was archived and why not |
 | `unreadable/` | Two state files that are not JSON: one is cut off, one never was. A reader counts them and does not drop them silently |
 
 `fixtures/index.json` lists every file:

@@ -722,6 +722,7 @@ const FaberPluginConfigSchema = z.object({
     .object({
       path: z.string().optional(),
       approver_name: z.boolean().optional(),
+      detail_archive: z.string().optional(),
     })
     .optional(),
   changelog: z
@@ -892,8 +893,11 @@ export function loadFaberPluginConfig(
     // Migrate legacy config to new format
     const migrated = migrateLegacyConfig(faberSection);
     // The old format has no such setting. One that is there counts: it can keep a name out of a committed file
-    const approverName = (faberSection['runs'] as Record<string, unknown> | undefined)?.['approver_name'];
+    const legacyRuns = faberSection['runs'] as Record<string, unknown> | undefined;
+    const approverName = legacyRuns?.['approver_name'];
     if (approverName !== undefined) migrated.runs = { ...migrated.runs, approver_name: approverName === true };
+    const detailArchive = legacyRuns?.['detail_archive'];
+    if (typeof detailArchive === 'string') migrated.runs = { ...migrated.runs, detail_archive: detailArchive };
     return {
       workflows: { ...defaultConfig.workflows, ...migrated.workflows },
       runs: { ...defaultConfig.runs, ...migrated.runs },

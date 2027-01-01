@@ -299,6 +299,10 @@
           "description": "The operating-system user who gave that approval. A label, not proof. Absent when the project leaves it out",
           "type": "string",
           "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$"
+        },
+        "detail": {
+          "description": "Where the detail of the latest attempt is. Absent from the attempt's start until the run stops",
+          "$ref": "#/definitions/RunStepDetail"
         }
       }
     },
@@ -461,6 +465,29 @@
         },
         "output": {
           "type": "number"
+        }
+      }
+    },
+    "RunStepDetail": {
+      "description": "Whether the local detail of a step's attempt is in storage, as the run's last stop left it",
+      "type": "object",
+      "required": [
+        "archived",
+        "storage"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "archived": {
+          "description": "True when the attempt has detail and all of it is in storage",
+          "type": "boolean"
+        },
+        "storage": {
+          "description": "The storage's name in the project's config, never its address. Null when the config names none, or not in this form",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
         }
       }
     },
