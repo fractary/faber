@@ -13,6 +13,8 @@ import { EventTypes, } from "../types.js";
  */
 const MAX_RETRIES = 10;
 const RETRY_DELAY_MS = 50;
+/** Source of the events that the runner's code writes (sdk/js/src/state/run-events.ts) */
+const RUNNER_SOURCE = "runner";
 /**
  * Error result factories for type-safe error handling
  */
@@ -213,6 +215,10 @@ export class LocalFilesBackend {
         // Validate event type
         if (!eventData.type || !EventTypes.includes(eventData.type)) {
             return createEmitEventError(run_id, "unknown", `Invalid event type: ${eventData.type}`);
+        }
+        // Readers count a line of this source as a fact, so no caller may claim it
+        if (eventData.source === RUNNER_SOURCE) {
+            return createEmitEventError(run_id, eventData.type, `Invalid source: "${RUNNER_SOURCE}" is only for events that the runner's code writes`);
         }
         // Get run directory with path traversal protection
         let runDir;
@@ -495,7 +501,7 @@ export class LocalFilesBackend {
             .split("\n")
             .some((line) => {
             try {
-                return JSON.parse(line)?.source === "runner";
+                return JSON.parse(line)?.source === RUNNER_SOURCE;
             }
             catch {
                 return false;

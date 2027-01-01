@@ -239,6 +239,8 @@ Emit a workflow event to a FABER run.
 | `error` | object | No | Error details if status is "failed" |
 | `agent_id` | string | No | Agent that emitted the event |
 
+The tool returns an error for an event with `source: "runner"`: that value is only for events that the code of `workflow-execute` writes.
+
 **Example:**
 ```json
 {

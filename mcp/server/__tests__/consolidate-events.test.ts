@@ -50,6 +50,27 @@ describe("consolidateEvents", () => {
   });
 });
 
+describe("emitEvent", () => {
+  it("refuses an event that claims the runner wrote it, and writes nothing", async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "faber-mcp-emit-"));
+    try {
+      const events = path.join(base, RUN, "events");
+      fs.mkdirSync(events, { recursive: true });
+      const backend = new LocalFilesBackend(base);
+      const result = await backend.emitEvent({ run_id: RUN, type: "step_complete", source: "runner" });
+      expect(result).toMatchObject({ status: "error", type: "step_complete" });
+      expect(result.error).toContain("runner");
+      expect(fs.readdirSync(events)).toEqual([]);
+
+      // Another source is kept, and the event gets the first ID
+      expect(await backend.emitEvent({ run_id: RUN, type: "step_complete", source: "workflow-run" })).toMatchObject({ status: "success", event_id: 1 });
+      expect(await backend.consolidateEvents(RUN)).toMatchObject({ status: "success", events_consolidated: 1 });
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("the event types", () => {
   it("include warning, and none twice", () => {
     expect(EventTypes).toContain("warning");
