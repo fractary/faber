@@ -40,7 +40,8 @@ describe("consolidateEvents", () => {
   ])("leaves a log that the runner wrote as it is, %s", async (_label, takenOver) => {
     const lines = '{"event_id":1,"type":"workflow_start","source":"runner"}\n{"event_id":2,"ty';
     fs.writeFileSync(log, lines);
-    if (takenOver) await backend.emitEvent({ run_id: RUN, type: "step_start" });
+    // From before the event tool wrote notes of such a run (run-notes.test.ts)
+    if (takenOver) fs.writeFileSync(path.join(base, RUN, "events", "001-step_start.json"), '{"event_id":1,"type":"step_start"}');
 
     const result = await backend.consolidateEvents(RUN);
     expect(result.status).toBe("error");
