@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The run record is a contract** (H1.1 of `docs/specs/run-records-and-save-points.md`): the new `records/` folder holds JSON Schemas of a run's `plan.json`, its state file and its events, and hand-written sample records of every shape on disk, so that other programs can read FABER's runs and test against them
+  - A run that `workflow-execute` or an eval trial creates carries `record_version: 1` and `writer: {name: "runner", version}` in its state file, with the SDK's version. A state file without them is version 0, and stays so when the run is resumed
+  - The state schema is generated from the SDK's types with `npm run generate:schema` in `sdk/js`. It replaces `plugins/faber/config/state.schema.json`, which described a shape no writer was held to. `state.example.json` shows a version 1 run
+  - Tests check what the runner writes against the schemas: runs that complete, fail, wait for an approval and resume, and eval trials. They fail when a schema and the code differ
+  - The plugin's second plan schema, `plugins/faber/config/schemas/plan.schema.json`, is removed: nothing read it. The CLI's plan schema is a copy of `records/schemas/plan.schema.json`, and its `$id` points there
+  - JS SDK: new types `RunRecord`, `RunWriter` and `RunTimestamp`. `RunState` has the optional fields `record_version` and `writer`
 - **Evals run the pack under test** (B2): a suite's `plugins` are loaded into every agent session of a trial, through the Agent SDK's `plugins` option. CLI sessions read only the project's Claude settings, so a pack installed for the user was never loaded, and an old commit of a repository rarely enables the pack in its project settings
   - A task's `plugin@marketplace:workflow` reference resolves first from a listed directory named `<plugin>`, so the workflow and its skills come from the same copy of the pack. `WorkflowResolver` takes these directories as `pluginDirs`, and `WorkflowExecutor` takes the plugins and settings file as `plugins` and `settings`
   - A suite's `settings` file is applied to every session on top of the repository's settings (the Agent SDK's `settings`, like Claude Code's `--settings`), so trials get the permissions a developer's checkout would have. A CLI run has no one to answer a permission prompt
