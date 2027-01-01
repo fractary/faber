@@ -13,6 +13,7 @@ import { fileURLToPath } from 'url';
 import { loadEvalSuite } from '../suite.js';
 import { runEvalSuite, checkEvalSuite } from '../runner.js';
 import { violations } from '../invariants.js';
+import { PLAN_ID_PATTERN } from '../../paths.js';
 import { ExecutorRegistry } from '../../executors/registry.js';
 import { ClaudeAgentExecutor } from '../../executors/providers/claude-agent.js';
 import type { ClaudeAgentExecuteOptions } from '../../executors/providers/claude-agent.js';
@@ -166,6 +167,24 @@ describe('runEvalSuite', () => {
     expect(agent.sessions).toEqual([{ plugins: [pack], settings: path.join(suiteDir, 'trial-settings.json'), maxBudgetUsd: 5 }]);
     // The results name the version of the pack they measured
     expect(summary.plugins).toEqual([{ path: pack, commit: git('rev-parse', 'HEAD'), modified: true }]);
+  }, 60_000);
+
+  it('runs tasks whose folder names are no plan IDs, each under a plan ID of its own', async () => {
+    const suiteDir = suiteWithBuildSteps('solve', [{ id: 'solve', prompt: '!sh .fixture/solve.sh' }]);
+    const names = ['My_Task', 'my.task', 'my-task', '\u4efb\u52a1'];
+    for (const name of names) fs.cpSync(path.join(suiteDir, 'task'), path.join(suiteDir, name), { recursive: true });
+    const { trials } = await runEvalSuite(loadEvalSuite(suiteDir, names), { outputDir: path.join(dir, 'results') });
+
+    expect(trials.map((trial) => [trial.task_id, trial.run_status]).sort()).toEqual(names.map((name) => [name, 'completed']).sort());
+    const planIds = new Map(trials.map((trial) => {
+      const state = JSON.parse(fs.readFileSync(path.join(trial.artifacts_dir ?? '', 'state.json'), 'utf-8')) as { plan_id: string };
+      return [trial.task_id, state.plan_id];
+    }));
+    expect(new Set(planIds.values()).size).toBe(names.length);
+    for (const planId of planIds.values()) expect(planId).toMatch(PLAN_ID_PATTERN);
+    // A name that fits is kept as it is
+    expect(planIds.get('my-task')).toBe('eval-my-task-1');
+    expect(planIds.get('My_Task')).toMatch(/^eval-my-task-[0-9a-f]{8}-1$/);
   }, 60_000);
 
   it('fails a trial whose workflow cannot run, and says why', async () => {

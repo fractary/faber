@@ -10,6 +10,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
+import { PLAN_ID_PATTERN, parseRunId } from '../../paths.js';
 
 // ESM-compatible __dirname (this package is "type": "module").
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -36,6 +37,27 @@ describe('the state schema', () => {
     expect(schema.required).toEqual(expect.arrayContaining(['record_version', 'writer']));
     expect(schema.properties.record_version.const).toBe(1);
     expect(schema.definitions.RunWriter.required).toEqual(['name', 'version']);
+  });
+});
+
+describe('the IDs in the state schema', () => {
+  const { plan_id: planId, run_id: runId } = readJson('records/schemas/state.schema.json').properties;
+
+  it('have the form of a plan ID that the SDK enforces', () => {
+    expect(planId.pattern).toBe(PLAN_ID_PATTERN.source);
+    // A run ID starts with its plan's ID
+    expect(runId.pattern.startsWith(`${PLAN_ID_PATTERN.source.slice(0, -1)}-run-`)).toBe(true);
+  });
+
+  it.each([
+    'acme-7-run-2030-03-04T10-00-00Z',
+    'acme-7-run-2030-03-04T10-00-00Z-2',
+    'acme-7-run-2030-03-04T10-00-00',
+    'acme-7-run-2030-03-04T10:00:00Z',
+    'acme-7-run-latest',
+    'acme-7',
+  ])('agree with parseRunId about %s', (id) => {
+    expect(new RegExp(runId.pattern).test(id)).toBe(parseRunId(id) !== null);
   });
 });
 
@@ -126,11 +148,29 @@ describe('the event schema', () => {
     expect(plugin.filter((value) => value !== null)).toEqual(expected);
   });
 
-  it('has the fields of FaberEvent, with the same ones required', () => {
-    const body = /export interface FaberEvent \{([^}]*)\}/.exec(read('mcp/server/src/types.ts'))?.[1] ?? '';
-    const fields = [...body.matchAll(/^\s*(\w+)(\??):/gm)];
-    const schema = readJson('records/schemas/event.schema.json');
+  /** The body of an interface that the gateway's types.ts declares */
+  function gatewayInterface(name: string): string {
+    const body = new RegExp(`export interface ${name} \\{([^}]*)\\}`).exec(read('mcp/server/src/types.ts'))?.[1];
+    if (!body) throw new Error(`mcp/server/src/types.ts has no interface ${name}`);
+    return body;
+  }
+
+  it.each([
+    ['FaberEvent', undefined],
+    ['Artifact', 'artifact'],
+    ['EventError', 'error'],
+  ])('has the fields of %s, with the same ones required', (name, definition) => {
+    const fields = [...gatewayInterface(name).matchAll(/^\s*(\w+)(\??):/gm)];
+    const event = readJson('records/schemas/event.schema.json');
+    const schema = definition ? event.definitions[definition] : event;
     expect(Object.keys(schema.properties)).toEqual(fields.map((field) => field[1]));
     expect(schema.required).toEqual(fields.filter((field) => !field[2]).map((field) => field[1]));
+  });
+
+  it('lists every type of artifact the Event Gateway knows, and no other', () => {
+    const union = /^\s*type: ([^;]*);/m.exec(gatewayInterface('Artifact'))?.[1] ?? '';
+    const expected = [...union.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+    expect(expected.length).toBeGreaterThan(0);
+    expect(readJson('records/schemas/event.schema.json').definitions.artifact.properties.type.enum).toEqual(expected);
   });
 });

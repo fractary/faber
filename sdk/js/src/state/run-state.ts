@@ -14,7 +14,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { RUN_ID_MARKER, parseRunId } from '../paths.js';
+import { RUN_ID_MARKER, assertPlanId, parseRunId } from '../paths.js';
 import { getSdkVersion } from '../version.js';
 
 /** Version of the run record this SDK writes. A minor change adds fields; a new number means a changed meaning */
@@ -81,9 +81,9 @@ export interface RunPhaseState {
 
 /** What wrote a run's record */
 export interface RunWriter {
-  /** `runner` when the runner's code wrote the record */
+  /** `runner` when the runner's code wrote the record, `session` when an agent session of a plugin run wrote to it */
   name: string;
-  /** Version of the writer. For the runner, the version of the SDK that created the record */
+  /** Version of the writer. For the runner, the version of the SDK that created the record; for a session, the plugin's version */
   version: string;
 }
 
@@ -176,7 +176,8 @@ export interface RunApprovalWait {
 /** Plan information needed to start a run */
 export interface RunPlanInfo {
   planId: string;
-  workId?: string | null;
+  /** A tracker's numeric ID is recorded as a string */
+  workId?: string | number | null;
   workflowId?: string | null;
   /**
    * The plan's resolved workflow phases. A phase whose `enabled` is not true
@@ -251,8 +252,10 @@ export class RunStateStore {
 
   /**
    * Start a new run of the plan whose plan.json is in `planDir`.
+   * @throws Error if the plan's ID is not in FABER's form: readers of the record rely on it
    */
   static create(planDir: string, plan: RunPlanInfo, options: RunStateStoreOptions = {}): RunStateStore {
+    assertPlanId(plan.planId);
     const now = options.now ?? ((): Date => new Date());
     const startedAt = now();
     const baseId = `${plan.planId}${RUN_ID_MARKER}${formatRunSuffix(startedAt)}`;
@@ -281,7 +284,7 @@ export class RunStateStore {
       writer: { name: RUNNER_NAME, version: getSdkVersion() },
       run_id: runId,
       plan_id: plan.planId,
-      work_id: plan.workId ?? null,
+      work_id: plan.workId == null ? null : String(plan.workId),
       workflow_id: plan.workflowId ?? null,
       status: 'in_progress',
       current_phase: null,

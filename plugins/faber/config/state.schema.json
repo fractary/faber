@@ -131,11 +131,11 @@
       "additionalProperties": true,
       "properties": {
         "name": {
-          "description": "`runner` when the runner's code wrote the record",
+          "description": "`runner` when the runner's code wrote the record, `session` when an agent session of a plugin run wrote to it",
           "type": "string"
         },
         "version": {
-          "description": "Version of the writer. For the runner, the version of the SDK that created the record",
+          "description": "Version of the writer. For the runner, the version of the SDK that created the record; for a session, the plugin's version",
           "type": "string"
         }
       }

@@ -44,6 +44,25 @@ export const ACTIVE_RUN_ID_FILE = '.fractary/faber/runs/.active-run-id';
 export const RUN_ID_MARKER = '-run-';
 
 /**
+ * Plan ID format: lower-case letters and digits, in parts joined by single
+ * hyphens, such as `acme-widgets-7`. It allows no path separator and no dot. The
+ * record's schema repeats it (`plan_id` and `run_id` in state/run-state.ts).
+ */
+export const PLAN_ID_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+/**
+ * Check a plan ID before it names a folder, a run or a record.
+ * @throws Error if the ID is not in the format of PLAN_ID_PATTERN
+ */
+export function assertPlanId(planId: string): void {
+  if (typeof planId === 'string' && PLAN_ID_PATTERN.test(planId)) return;
+  throw new Error(
+    `Invalid plan ID format: "${planId}". A plan ID holds lower-case letters and digits, ` +
+    'in parts joined by single hyphens: {org}-{project}-{work-id}'
+  );
+}
+
+/**
  * Run suffix format: UTC timestamp `YYYY-MM-DDTHH-MM-SSZ`, optionally followed
  * by `-N` when two runs of the same plan start in the same second
  */

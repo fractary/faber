@@ -85,6 +85,19 @@ describe('RunStateStore', () => {
       expect(getSdkVersion()).toMatch(/^\d+\.\d+\.\d+/);
     });
 
+    it.each(['Acme-1', 'eval-My_Task-1', '../acme', 'acme/1', 'acme--1', '-acme', 'acme.1', ''])(
+      'refuses the plan ID "%s" and writes nothing',
+      (planId) => {
+        expect(() => RunStateStore.create(planDir, { ...PLAN, planId })).toThrow(`Invalid plan ID format: "${planId}"`);
+        expect(fs.readdirSync(planDir)).toEqual([]);
+      }
+    );
+
+    it('records a numeric work ID as a string, and a missing one as null', () => {
+      expect(readState(RunStateStore.create(planDir, { ...PLAN, workId: 42 })).work_id).toBe('42');
+      expect(readState(RunStateStore.create(planDir, { ...PLAN, workId: undefined })).work_id).toBeNull();
+    });
+
     it('records a phase without enabled: true as skipped', () => {
       const store = RunStateStore.create(planDir, {
         planId: 'p',

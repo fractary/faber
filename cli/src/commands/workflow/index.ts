@@ -23,6 +23,7 @@ import {
   ExecutorRegistry,
   WorkflowExecutor,
   toExecutorWorkflow,
+  PLAN_ID_PATTERN,
   RunStateStore,
   parseRunId,
   getRunsDir,
@@ -746,6 +747,13 @@ export function createWorkflowExecuteCommand(): Command {
         // Runs are stored next to the plan: .fractary/faber/runs/{plan_id}/
         const planDir = path.dirname(resolvedPath);
         const planId: string = plan.id || path.basename(planDir);
+        // A new run's record needs an ID in FABER's form. An earlier run is resumed under the ID it has
+        if (!options.resume && !(typeof planId === 'string' && PLAN_ID_PATTERN.test(planId))) {
+          throw new Error(
+            `Plan ID "${planId}" cannot name a run: it may hold only lower-case letters and digits, in parts joined by single hyphens, such as acme-widgets-7. ` +
+            `Set "id" in ${resolvedPath} to an ID of that form, or make the plan again with workflow-plan`
+          );
+        }
         const branch = plan.items?.[0]?.branch?.name;
         // Steps run in the root the plan belongs to: the worktree, or the project
         // when no worktree was created

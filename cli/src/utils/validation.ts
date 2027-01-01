@@ -4,6 +4,8 @@
  * Common validation functions for CLI inputs
  */
 
+import { assertPlanId } from '@fractary/faber';
+
 /**
  * Parse and validate an integer string
  * @param value - String value to parse
@@ -268,18 +270,8 @@ export function slugify(input: string): string {
  * @throws Error if invalid
  */
 export function validatePlanId(planId: string): boolean {
-  // Hyphen-separated lowercase slug segments: {org}-{project}-{work-id}, where
-  // the work ID is digits or a slug. Legacy IDs end with a -{8 digits}-{6 digits}
-  // timestamp, which matches as ordinary segments, so it cannot be told apart
-  // from digit segments of a new ID. Only [a-z0-9-] is allowed, which
-  // inherently prevents path traversal.
-  const planIdPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
-  if (!planIdPattern.test(planId)) {
-    throw new Error(
-      `Invalid plan ID format: "${planId}". Expected format: {org}-{project}-{work-id}`
-    );
-  }
-
+  // Legacy IDs end with a -{8 digits}-{6 digits} timestamp, which matches as
+  // ordinary parts, so it cannot be told apart from the digit parts of a new ID.
+  assertPlanId(planId);
   return true;
 }

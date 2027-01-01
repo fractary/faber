@@ -13,7 +13,17 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { jest } from '@jest/globals';
 import Ajv from 'ajv';
-import { getPlanPath, loadEvalSuite, runEvalSuite, type RunState } from '@fractary/faber';
+import {
+  ExecutorRegistry,
+  RunStateStore,
+  WorkflowExecutor,
+  getPlanPath,
+  loadEvalSuite,
+  runEvalSuite,
+  toExecutorWorkflow,
+  type Executor,
+  type RunState,
+} from '@fractary/faber';
 import { AnthropicClient } from '../../../lib/anthropic-client.js';
 import { createWorkflowExecuteCommand, EXIT_AWAITING_APPROVAL } from '../index.js';
 
@@ -25,6 +35,14 @@ const SDK_VERSION: string = readJson(path.join(REPO_ROOT, 'sdk', 'js', 'package.
 const ajv = new Ajv({ strict: true, allowUnionTypes: true, validateFormats: false });
 const validatePlan = ajv.compile(readJson(path.join(REPO_ROOT, 'records', 'schemas', 'plan.schema.json')));
 const validateState = ajv.compile(readJson(path.join(REPO_ROOT, 'records', 'schemas', 'state.schema.json')));
+
+/** Read a plan and check that it matches the schema */
+function readValidPlan(file: string) {
+  const plan = readJson(file);
+  validatePlan(plan);
+  expect(validatePlan.errors ?? null).toBeNull();
+  return plan;
+}
 
 /** Read a state file and check it: it matches the schema, and the runner signed it */
 function readValidState(file: string): RunState {
@@ -73,8 +91,7 @@ describe('the record of a run', () => {
     const planPath = getPlanPath(plan.id, root);
     fs.mkdirSync(path.dirname(planPath), { recursive: true });
     fs.writeFileSync(planPath, JSON.stringify(plan, null, 2));
-    validatePlan(readJson(planPath));
-    expect(validatePlan.errors ?? null).toBeNull();
+    readValidPlan(planPath);
     return planPath;
   }
 
@@ -154,12 +171,90 @@ describe('the record of a run', () => {
     expect(resumed.phases.release.steps.ship.approved_at).toBeDefined();
   });
 
-  it('matches the schema when an eval trial wrote it', async () => {
+  it('matches the schema with the cost and tokens of steps and of an on_failure handler', async () => {
+    const planPath = await writePlan({
+      id: 'costs',
+      phases: {
+        build: {
+          enabled: true,
+          max_retries: 1,
+          steps: [{ id: 'implement', name: 'Implement', prompt: 'Implement it.', result_handling: { on_failure: '/diagnose' } }],
+        },
+      },
+    });
+    const plan = readValidPlan(planPath);
+    const runState = RunStateStore.create(path.dirname(planPath), {
+      planId: plan.id, workId: '7', workflowId: plan.workflow.id, phases: plan.workflow.phases,
+    });
+
+    // Stands in for agent sessions: every step attempt fails, and the handler asks for a retry
+    const sessions: string[] = [];
+    const agent: Executor = {
+      provider: 'claude-agent',
+      validate: async () => ({ valid: true }),
+      execute: async (prompt) => {
+        const handler = prompt.startsWith('/diagnose');
+        sessions.push(handler ? 'handler' : 'step');
+        const block = handler
+          ? { status: 'success', message: 'Diagnosed', recovery_plan: { action: 'retry', requires_approval: false } }
+          : { status: 'failure', message: 'The button is missing', errors: ['no export button'] };
+        return {
+          output: JSON.stringify(block),
+          status: 'success',
+          metadata: {
+            provider: 'claude-agent',
+            duration_ms: 5,
+            cost_usd: handler ? 0.05 : 0.1,
+            tokens_used: handler ? { input: 50, output: 5 } : { input: 100, output: 10 },
+          },
+        };
+      },
+    };
+    const registry = new ExecutorRegistry();
+    registry.register('claude-agent', () => agent);
+    await new WorkflowExecutor(registry).execute(toExecutorWorkflow(plan.workflow), { workId: '7', workingDirectory: root, runState });
+
+    expect(sessions).toEqual(['step', 'handler', 'step', 'handler']);
+    const state = readValidState(runState.statePath);
+    const handled = { handler: '/diagnose', handler_status: 'success', handler_cost_usd: 0.05, handler_tokens_used: { input: 50, output: 5 } };
+    expect(state).toMatchObject({
+      status: 'failed',
+      cost_usd: 0.3,
+      tokens_used: { input: 300, output: 30 },
+      phases: { build: { steps: { implement: { attempts: 2, cost_usd: 0.2, tokens_used: { input: 200, output: 20 } } } } },
+      failure_recoveries: [{ ...handled, attempt: 1, action: 'retry' }, { ...handled, attempt: 2, action: 'stop' }],
+    });
+  });
+
+  it.each([
+    ['its id', 'Acme-Widgets', 'acme-widgets-7'],
+    ['its folder, without an id', undefined, 'Acme_Widgets'],
+  ])('is not begun for a plan whose ID does not fit, from %s', async (_source, id, folder) => {
+    const planPath = path.join(root, '.fractary', 'faber', 'runs', folder, 'plan.json');
+    fs.mkdirSync(path.dirname(planPath), { recursive: true });
+    const phases = { build: { enabled: true, steps: [{ id: 'compile', name: 'Compile', prompt: '!touch ran.txt' }] } };
+    fs.writeFileSync(planPath, JSON.stringify({ ...(id && { id }), workflow: { id: 'simple', phases } }));
+    await execute(planPath);
+
+    const printed = jest.mocked(console.error).mock.calls.flat().join('\n');
+    expect(printed).toContain(`Plan ID "${id ?? folder}" cannot name a run`);
+    expect(printed).toContain(`Set "id" in ${planPath}`);
+    expect(exit.mock.calls).toEqual([[1]]);
+    expect(fs.existsSync(path.join(root, 'ran.txt'))).toBe(false);
+    expect(fs.readdirSync(path.dirname(planPath))).toEqual(['plan.json']);
+  });
+
+  it('matches the schemas when an eval trial wrote it', async () => {
     const outputDir = path.join(root, 'results');
     const suite = loadEvalSuite(path.join(REPO_ROOT, 'evals', 'fixtures'));
-    const { trials } = await runEvalSuite(suite, { trials: 1, outputDir });
+    const { trials } = await runEvalSuite(suite, { trials: 1, outputDir, workDir: path.join(root, 'work'), keepWorkspaces: true });
 
     const statuses = trials.map((trial) => readValidState(path.join(trial.artifacts_dir ?? '', 'state.json')).status);
     expect(statuses).toEqual(['paused', 'completed']);
+
+    for (const { task_id: task } of trials) {
+      const plan = path.join(root, 'work', task, 'trial-1', 'repo', '.fractary', 'faber', 'runs', `eval-${task}-1`, 'plan.json');
+      expect(readValidPlan(plan)).toMatchObject({ id: `eval-${task}-1`, created_by: 'api' });
+    }
   }, 120_000);
 });
