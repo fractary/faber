@@ -285,7 +285,9 @@ fractary-faber workflow-execute <plan-path> [options]
 
 Each execution is a run with its own ID, `{plan_id}-run-{timestamp}`. The run's state is saved next to the plan, in `state-{timestamp}.json`, after every step starts and finishes, in the same format the `fractary-faber-workflow-run` skill writes. A run that crashed, failed, or ran only some phases can be resumed with `--resume`: completed steps are skipped and the interrupted or failed step runs again. The run ends `completed`, `failed`, or `paused` (when a phase or step filter left steps unrun); inspect it with `run-inspect --run-id <run-id>` or check it with `runs verify-complete <run-id>`.
 
-**What is committed.** The state file is meant to be committed, so it holds no step output. A failed shell step's `error` is its exit code, and a failed agent step's is its `message`, cut to 500 characters. What can hold a secret stays on this machine, in `{timestamp}/detail/steps/{phase}.{step-id}.{attempt}/` next to the state file:
+**Event log.** The run also writes one line to `{timestamp}/events.jsonl`, next to the state file, every time the run, a phase or a step attempt starts or ends, a step is retried, an approval is asked for or given, or the command gives a warning. Each line is a JSON object with an `event_id` that counts from 1 and goes on when the run is resumed, a `type`, a `timestamp`, and `source: "runner"`. It names how each result was decided, and the duration, cost and tokens of each attempt. If the log cannot be written, the run goes on and the command warns once. [records/README.md](../../records/README.md) lists the types and their fields.
+
+**What is committed.** The state file and the event log are meant to be committed, so they hold no step output. An event holds only IDs, statuses, numbers and FABER's own codes and sentences. In the state file, a failed shell step's `error` is its exit code, and a failed agent step's is its `message`, cut to 500 characters. What can hold a secret stays on this machine, in `{timestamp}/detail/steps/{phase}.{step-id}.{attempt}/` next to the state file:
 - `output.txt`: all a shell step printed: stdout, then stderr after a line `--- stderr ---` when both have text, and an empty file when it printed nothing;
 - `errors.json`: the errors an agent step or its session listed;
 - `error.txt`: the text behind a failure, such as a command's stderr, an API's response or an exception;
@@ -546,7 +548,7 @@ fractary-faber session-save [options]
 
 ## Runs
 
-Query FABER run paths. All run files are stored in `.fractary/faber/runs/{run_id}/`. A plan-scoped run ID (`{plan_id}-run-{timestamp}`) resolves to its plan's directory, where each run has its own state file: `.fractary/faber/runs/{plan_id}/state-{timestamp}.json`.
+Query FABER run paths. All run files are stored in `.fractary/faber/runs/{run_id}/`. A plan-scoped run ID (`{plan_id}-run-{timestamp}`) resolves to its plan's directory, where each run has its own state file, `.fractary/faber/runs/{plan_id}/state-{timestamp}.json`, and its own event log, `.fractary/faber/runs/{plan_id}/{timestamp}/events.jsonl`.
 
 ### runs dir
 
@@ -1337,7 +1339,7 @@ fractary-faber eval run <suite-dir> [options]
 |--------|-------------|---------|
 | `--trials <k>` | Trials per task | The suite's `trials`, or 3 |
 | `--task <ids>` | Run only these tasks (comma-separated) | |
-| `--output <dir>` | Where to write `results.md`, `results.json` and each trial's run state, gh log and grade | `evals/results/<suite>-<timestamp>` |
+| `--output <dir>` | Where to write `results.md`, `results.json` and each trial's run state, event log, gh log and grade | `evals/results/<suite>-<timestamp>` |
 | `--keep-workspaces` | Keep the trial workspaces | |
 | `--json` | Output as JSON | |
 

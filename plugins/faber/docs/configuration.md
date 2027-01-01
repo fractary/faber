@@ -546,6 +546,7 @@ A run of `workflow-execute` keeps its files in its plan's directory:
 .fractary/faber/runs/{plan-id}/
 |-- plan.json                  # Execution plan
 |-- state-{run-suffix}.json    # State of one run
+|-- {run-suffix}/events.jsonl  # Event log of that run, written by the CLI's code
 |-- {run-suffix}/detail/       # Step output and error text of that run, never committed
 ```
 

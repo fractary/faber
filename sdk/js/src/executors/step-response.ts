@@ -84,11 +84,15 @@ export function findResponseBlock(output: string): Record<string, unknown> | nul
  *   cannot answer. A block that breaks the schema in other ways keeps its status,
  *   and the problems are listed in `response_issues`.
  * - Without a valid block the step warns, or fails when `requireResponse` is set.
+ *
+ * `decided_by` in the result says which of these it was.
  */
 export function applyStepResponse(result: ExecutorResult, options: StepResponseOptions = {}): ExecutorResult {
-  if (result.metadata.provider === COMMAND_PROVIDER || result.status === 'failure') {
-    return result;
-  }
+  const isCommand = result.metadata.provider === COMMAND_PROVIDER;
+  if (isCommand && result.metadata.exit_code !== undefined) return { ...result, decided_by: 'exit_code' };
+  // Also a command that did not start: it has no exit code
+  if (result.status === 'failure') return { ...result, decided_by: 'executor_error' };
+  if (isCommand) return result;
 
   const block = findResponseBlock(result.output);
   const status = typeof block?.status === 'string' ? block.status.toLowerCase() : undefined;
@@ -98,22 +102,25 @@ export function applyStepResponse(result: ExecutorResult, options: StepResponseO
       ...result,
       status: 'failure',
       reason: 'pending_input',
+      decided_by: 'response_block',
       ...failureText(block, 'Step is waiting for input, which a CLI run cannot provide'),
     };
   }
 
   if (!block || !isResponseStatus(status)) {
     const reason: StepResponseReason = block ? 'invalid_response_block' : 'no_response_block';
+    const decided_by = block ? 'invalid_block' : 'no_block';
     if (!options.requireResponse) {
-      return { ...result, status: 'warning', reason };
+      return { ...result, status: 'warning', reason, decided_by };
     }
     if (!block) {
-      return { ...result, status: 'failure', reason, error: 'Validator step returned no FABER response block' };
+      return { ...result, status: 'failure', reason, decided_by, error: 'Validator step returned no FABER response block' };
     }
     return {
       ...result,
       status: 'failure',
       reason,
+      decided_by,
       error: 'Validator step returned a response block with an invalid status',
       error_detail: `Status: ${JSON.stringify(block.status)}`,
       ...listedErrors(block),
@@ -124,6 +131,7 @@ export function applyStepResponse(result: ExecutorResult, options: StepResponseO
   return {
     ...result,
     status,
+    decided_by: 'response_block',
     error: undefined,
     ...(status === 'failure' && failureText(block)),
     ...(parsed.success

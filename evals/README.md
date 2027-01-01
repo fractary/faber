@@ -120,7 +120,7 @@ Every trial must hold these, whatever its grade:
 
 ## Results
 
-`eval run` prints the results table and writes `results.md`, `results.json` and each trial's run state, gh log and grade to `--output` (default `evals/results/<suite>-<timestamp>/`). The results name the commit of each plugin, and whether it had uncommitted changes, so they record which version of the pack they measured.
+`eval run` prints the results table and writes `results.md`, `results.json` and each trial's run state, event log, gh log and grade to `--output` (default `evals/results/<suite>-<timestamp>/`). The results name the commit of each plugin, and whether it had uncommitted changes, so they record which version of the pack they measured.
 
 | Measure | Meaning |
 |---|---|

@@ -44,6 +44,13 @@ acme-corp/payment-service/12345678-1234-1234-1234-123456789abc
 Events are stored at `.fractary/faber/runs/{plan-id}/{run-suffix}/events/`,
 co-located with the plan and state files under the same plan directory.
 
+A run of `workflow-execute` writes its events by code, one line each, to
+`.fractary/faber/runs/{plan-id}/{run-suffix}/events.jsonl`. Those lines have
+`source: "runner"` and the full run ID, `{plan-id}-run-{run-suffix}`. When a
+session takes such a run over, its own events go to `events/`, where their IDs
+start at 1, and the runner's log stays as it is. See
+[records/README.md](../../../records/README.md).
+
 **Examples**:
 ```
 fractary-faber-258/2026-02-11T18-56-42

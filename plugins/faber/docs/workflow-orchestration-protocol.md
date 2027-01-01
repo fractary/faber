@@ -555,6 +555,7 @@ Events go to the run's own event log, `.fractary/faber/runs/{plan_id}/{run_suffi
 - Pass `run_id: eventRunId`, where `eventRunId = {plan_id}/{run_suffix}`. The tool rejects the full run ID (`{plan_id}-run-{run_suffix}`).
 - Pass the step ID as `step`. The tool has no `step_id` field and drops it, and the completion verifier matches `step_complete` events to state by `step`.
 - Create the events directory when the run starts (see `workflow-runner-init.md`): the tool does not create it.
+- Never write to `events.jsonl` beside that folder. The CLI's runner writes it by code, and only its lines count as facts.
 
 ```javascript
 // Load MCP tool if not already loaded

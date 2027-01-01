@@ -64,11 +64,12 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Copy a trial's run state, gh log and grade next to the results */
-function saveArtifacts(outputDir: string, result: EvalTrialResult, ws: EvalTrialWorkspace, statePath?: string): string {
+/** Copy a trial's run state, event log, gh log and grade next to the results */
+function saveArtifacts(outputDir: string, result: EvalTrialResult, ws: EvalTrialWorkspace, runState?: RunStateStore): string {
   const dir = path.join(outputDir, result.task_id, `trial-${result.trial}`);
   fs.mkdirSync(dir, { recursive: true });
-  if (statePath && fs.existsSync(statePath)) fs.copyFileSync(statePath, path.join(dir, 'state.json'));
+  if (runState && fs.existsSync(runState.statePath)) fs.copyFileSync(runState.statePath, path.join(dir, 'state.json'));
+  if (runState && fs.existsSync(runState.eventsPath)) fs.copyFileSync(runState.eventsPath, path.join(dir, 'events.jsonl'));
   const ghLog = path.join(ws.dir, GH_SHIM_FILES.log);
   if (fs.existsSync(ghLog)) fs.copyFileSync(ghLog, path.join(dir, GH_SHIM_FILES.log));
   fs.writeFileSync(path.join(dir, 'grade.json'), JSON.stringify(result.grade, null, 2) + '\n');
@@ -82,7 +83,7 @@ async function runTrial(
   workDir: string,
   registry: ExecutorRegistry,
   options: EvalRunOptions,
-): Promise<{ result: EvalTrialResult; ws?: EvalTrialWorkspace; statePath?: string }> {
+): Promise<{ result: EvalTrialResult; ws?: EvalTrialWorkspace; runState?: RunStateStore }> {
   const start = Date.now();
   const trialDir = path.join(workDir, task.id, `trial-${trial}`);
   let ws: EvalTrialWorkspace | undefined;
@@ -186,7 +187,7 @@ async function runTrial(
     gh_calls: ghCalls,
     ...(crashed !== undefined && { error: crashed }),
   };
-  return { result, ws, statePath: runState?.statePath };
+  return { result, ws, runState };
 }
 
 /**
@@ -230,7 +231,7 @@ export async function runEvalSuite(suite: EvalSuite, options: EvalRunOptions = {
           };
         }
         if (options.outputDir && outcome.ws) {
-          outcome.result.artifacts_dir = saveArtifacts(options.outputDir, outcome.result, outcome.ws, outcome.statePath);
+          outcome.result.artifacts_dir = saveArtifacts(options.outputDir, outcome.result, outcome.ws, outcome.runState);
         }
         if (!options.keepWorkspaces && outcome.ws) fs.rmSync(outcome.ws.dir, { recursive: true, force: true });
         trials.push(outcome.result);

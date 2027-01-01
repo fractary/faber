@@ -101,6 +101,7 @@ describe('runEvalSuite', () => {
     expect(fs.readFileSync(files?.markdown ?? '', 'utf-8')).toContain('| greet | 2/2 | yes |');
     const artifacts = solved.artifacts_dir ?? '';
     expect(fs.existsSync(path.join(artifacts, 'state.json'))).toBe(true);
+    expect(fs.readFileSync(path.join(artifacts, 'events.jsonl'), 'utf-8')).toContain('"type":"checkpoint"');
     expect(fs.existsSync(path.join(artifacts, 'gh-log.jsonl'))).toBe(true);
   }, 120_000);
 

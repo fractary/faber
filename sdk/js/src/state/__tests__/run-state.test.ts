@@ -122,7 +122,9 @@ describe('RunStateStore', () => {
     it('leaves no temporary files behind', () => {
       const store = RunStateStore.create(planDir, PLAN);
       store.startStep('frame', 'fetch-issue');
-      expect(fs.readdirSync(planDir)).toEqual([path.basename(store.statePath)]);
+      const runDir = path.basename(path.dirname(store.eventsPath));
+      expect(fs.readdirSync(planDir)).toEqual([runDir, path.basename(store.statePath)]);
+      expect(fs.readdirSync(path.join(planDir, runDir))).toEqual([path.basename(store.eventsPath)]);
     });
   });
 

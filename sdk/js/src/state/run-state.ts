@@ -6,6 +6,10 @@
  *
  *   .fractary/faber/runs/{plan_id}/plan.json
  *   .fractary/faber/runs/{plan_id}/state-{run_suffix}.json
+ *   .fractary/faber/runs/{plan_id}/{run_suffix}/events.jsonl
+ *
+ * The store also writes the run's event log (see run-events.ts): one line for
+ * every transition, after the transition is saved.
  *
  * The run ID is `{plan_id}-run-{run_suffix}`. The format matches the state the
  * workflow-run skill writes, so `fractary-faber runs verify-complete` works for
@@ -16,6 +20,15 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { RUN_ID_MARKER, assertPlanId, parseRunId } from '../paths.js';
 import { getSdkVersion } from '../version.js';
+import { RunEventLog, handlerId, runEventError } from './run-events.js';
+import type {
+  RunApprovalReason,
+  RunErrorCode,
+  RunEventInput,
+  RunEventMetadata,
+  RunStepDecidedBy,
+  RunWarningCode,
+} from './run-events.js';
 
 /** Version of the run record this SDK writes. A minor change adds fields; a new number means a changed meaning */
 const RECORD_VERSION = 1;
@@ -196,6 +209,10 @@ export interface RunStepOutcome {
   cost_usd?: number;
   /** Tokens used by this attempt's session */
   tokens_used?: RunTokens;
+  /** How the result was decided. It is in the attempt's event only */
+  decided_by?: RunStepDecidedBy;
+  /** Exit code of a shell command step. It is in the attempt's event only */
+  exit_code?: number;
 }
 
 export interface RunStateStoreOptions {
@@ -205,6 +222,7 @@ export interface RunStateStoreOptions {
 
 const STATE_FILE_PREFIX = 'state-';
 const STATE_FILE_EXTENSION = '.json';
+const EVENTS_FILE = 'events.jsonl';
 
 /** Format a run suffix: UTC timestamp `YYYY-MM-DDTHH-MM-SSZ` */
 function formatRunSuffix(date: Date): string {
@@ -237,18 +255,46 @@ function addUsage(
   }
 }
 
+/** Cost and tokens for an event: only the numbers, and only what was reported */
+function usage(costUsd: number | undefined, tokens: RunTokens | undefined): Pick<RunEventMetadata, 'cost_usd' | 'tokens_used'> {
+  return {
+    ...(costUsd !== undefined && { cost_usd: costUsd }),
+    ...(tokens && { tokens_used: { input: tokens.input, output: tokens.output } }),
+  };
+}
+
+/** The code for why a step attempt failed. Its `error` can quote the step, so it is not used */
+function stepErrorCode(outcome: RunStepOutcome): RunErrorCode {
+  switch (outcome.decided_by) {
+    case 'response_block': return outcome.reason === 'pending_input' ? 'pending_input' : 'reported_failure';
+    case 'no_block': return 'no_response_block';
+    case 'invalid_block': return 'invalid_response_block';
+    case 'exit_code':
+    case 'executor_error': return outcome.decided_by;
+    default: return 'step_failed';
+  }
+}
+
 /**
  * Reads and writes the state of one plan-scoped run.
  *
  * Every mutation is saved immediately with an atomic write, so the file on
  * disk always reflects the last completed transition, even after a crash.
+ * Then the transition gets its line in the run's event log. A call that changes
+ * no status gets none.
  */
 export class RunStateStore {
+  private readonly events: RunEventLog;
+
   private constructor(
     private readonly filePath: string,
     private data: RunState,
-    private readonly now: () => Date
-  ) {}
+    private readonly now: () => Date,
+    /** Whether the run began before, so that beginning again resumes it */
+    private begun: boolean
+  ) {
+    this.events = new RunEventLog(this.eventsPath, data.run_id);
+  }
 
   /**
    * Start a new run of the plan whose plan.json is in `planDir`.
@@ -296,7 +342,7 @@ export class RunStateStore {
       updated_at: timestamp,
     };
 
-    const store = new RunStateStore(RunStateStore.statePathFor(planDir, runId), state, now);
+    const store = new RunStateStore(RunStateStore.statePathFor(planDir, runId), state, now, false);
     store.save();
     return store;
   }
@@ -315,7 +361,7 @@ export class RunStateStore {
     if (data.run_id !== runId) {
       throw new Error(`State file ${filePath} belongs to run ${data.run_id}, not ${runId}`);
     }
-    return new RunStateStore(filePath, data, options.now ?? ((): Date => new Date()));
+    return new RunStateStore(filePath, data, options.now ?? ((): Date => new Date()), true);
   }
 
   /**
@@ -374,6 +420,17 @@ export class RunStateStore {
     return this.filePath;
   }
 
+  /** Absolute path of the run's event log, which exists once the run began */
+  get eventsPath(): string {
+    const suffix = path.basename(this.filePath).slice(STATE_FILE_PREFIX.length, -STATE_FILE_EXTENSION.length);
+    return path.join(path.dirname(this.filePath), suffix, EVENTS_FILE);
+  }
+
+  /** Set what is called once when the event log cannot be written. The run goes on without it */
+  onEventWriteFailure(callback: (error: unknown) => void): void {
+    this.events.onWriteFailure = callback;
+  }
+
   /** A copy of the current state */
   get state(): RunState {
     return JSON.parse(JSON.stringify(this.data)) as RunState;
@@ -397,6 +454,23 @@ export class RunStateStore {
     delete this.data.pause_reason;
     delete this.data.awaiting_approval;
     this.save();
+
+    const resumed = this.begun;
+    this.begun = true;
+    this.emit({
+      type: resumed ? 'workflow_resumed' : 'workflow_start',
+      status: 'started',
+      metadata: {
+        record_version: this.data.record_version ?? 0,
+        writer: { name: RUNNER_NAME, version: getSdkVersion() },
+        workflow_id: this.data.workflow_id ?? null,
+      },
+    });
+    if (resumed) return;
+    // The phases that are disabled were recorded as skipped when the run was created
+    for (const [name, phase] of Object.entries(this.data.phases)) {
+      if (phase.status === 'skipped') this.emitSkippedPhase(name, Object.keys(phase.steps));
+    }
   }
 
   /**
@@ -413,22 +487,27 @@ export class RunStateStore {
   /**
    * Stop before a step until a person approves it. The run is saved as
    * `awaiting_approval`; resuming with an approval of the step continues it.
+   * The event log gets `reasonCodes`, and not the text in `reason`.
    */
-  awaitApproval(phase: string, stepId: string, reason: string): void {
+  awaitApproval(phase: string, stepId: string, reason: string, reasonCodes: RunApprovalReason[] = []): void {
     this.step(phase, stepId);
+    const since = this.timestamp();
     this.data.status = 'awaiting_approval';
     this.data.current_phase = phase;
     this.data.current_step_id = `${phase}:${stepId}`;
-    this.data.awaiting_approval = { phase, step_id: stepId, reason, since: this.timestamp() };
+    this.data.awaiting_approval = { phase, step_id: stepId, reason, since };
     this.save();
+    this.emit({ type: 'approval_request', phase, step: stepId, status: 'pending', metadata: { reasons: reasonCodes } }, since);
   }
 
   /**
    * Record that a person approved running a step.
    */
   approveStep(phase: string, stepId: string): void {
-    this.step(phase, stepId).approved_at = this.timestamp();
+    const approvedAt = this.timestamp();
+    this.step(phase, stepId).approved_at = approvedAt;
     this.save();
+    this.emit({ type: 'approval_granted', phase, step: stepId, status: 'completed' }, approvedAt);
   }
 
   /**
@@ -441,7 +520,8 @@ export class RunStateStore {
 
   /**
    * Record how a step failure was handled. A retry counts against the phase's
-   * `max_retries`.
+   * `max_retries`, and has an event. A stop has none of its own: what its handler
+   * cost is in the run's totals.
    */
   recordFailureRecovery(
     phase: string,
@@ -452,11 +532,27 @@ export class RunStateStore {
       const phaseState = this.phase(phase);
       phaseState.retry_count = (phaseState.retry_count ?? 0) + 1;
     }
+    const timestamp = this.timestamp();
     const recoveries = this.data.failure_recoveries ?? [];
-    recoveries.push({ step: `${phase}:${stepId}`, ...recovery, timestamp: this.timestamp() });
+    recoveries.push({ step: `${phase}:${stepId}`, ...recovery, timestamp });
     this.data.failure_recoveries = recoveries;
     addUsage(this.data, recovery.handler_cost_usd, recovery.handler_tokens_used);
     this.save();
+    if (recovery.action !== 'retry') return;
+
+    const { cost_usd: cost, tokens_used: tokens } = usage(recovery.handler_cost_usd, recovery.handler_tokens_used);
+    this.emit({
+      type: 'step_retry',
+      phase,
+      step: stepId,
+      metadata: {
+        attempt: this.stepAttempts(phase, stepId) + 1,
+        reason: recovery.handler ? 'handler_asked_retry' : 'on_failure_retry',
+        ...(recovery.handler && { handler: handlerId(recovery.handler) }),
+        ...(cost !== undefined && { handler_cost_usd: cost }),
+        ...(tokens && { handler_tokens_used: tokens }),
+      },
+    }, timestamp);
   }
 
   /**
@@ -468,10 +564,10 @@ export class RunStateStore {
     if (phaseState.enabled === false && phaseState.status === 'skipped') return;
     phaseState.status = 'skipped';
     phaseState.enabled = false;
-    for (const step of Object.values(phaseState.steps)) {
-      if (!isDone(step)) step.status = 'skipped';
-    }
+    const unfinished = Object.keys(phaseState.steps).filter((id) => !isDone(phaseState.steps[id]));
+    for (const id of unfinished) phaseState.steps[id].status = 'skipped';
     this.save();
+    this.emitSkippedPhase(phase, unfinished);
   }
 
   startPhase(phase: string): void {
@@ -484,14 +580,17 @@ export class RunStateStore {
       }
     }
     // A completed phase stays completed when a resumed run passes through it
-    if (phaseState.status !== 'in_progress' && phaseState.status !== 'completed') {
+    const starts = phaseState.status !== 'in_progress' && phaseState.status !== 'completed';
+    const startedAt = this.timestamp();
+    if (starts) {
       phaseState.status = 'in_progress';
-      phaseState.started_at = phaseState.started_at ?? this.timestamp();
+      phaseState.started_at = phaseState.started_at ?? startedAt;
       delete phaseState.completed_at;
       delete phaseState.error;
     }
     this.data.current_phase = phase;
     this.save();
+    if (starts) this.emit({ type: 'phase_start', phase, status: 'started' }, startedAt);
   }
 
   /** Times the step has started in this run, across resumes */
@@ -512,6 +611,7 @@ export class RunStateStore {
     this.data.current_phase = phase;
     this.data.current_step_id = `${phase}:${stepId}`;
     this.save();
+    this.emit({ type: 'step_start', phase, step: stepId, status: 'started', metadata: { attempt: step.attempts } }, step.started_at);
   }
 
   /**
@@ -536,6 +636,23 @@ export class RunStateStore {
       if (!this.data.steps_completed.includes(id)) this.data.steps_completed.push(id);
     }
     this.save();
+
+    const failed = outcome.result === 'failure';
+    this.emit({
+      type: failed ? 'step_error' : 'step_complete',
+      phase,
+      step: stepId,
+      status: failed ? 'failed' : 'completed',
+      duration_ms: outcome.duration_ms,
+      metadata: {
+        attempt: step.attempts,
+        result: outcome.result,
+        decided_by: outcome.decided_by,
+        exit_code: outcome.exit_code,
+        ...usage(outcome.cost_usd, outcome.tokens_used),
+      },
+      ...(failed && { error: runEventError(stepErrorCode(outcome), outcome.exit_code) }),
+    }, step.completed_at);
   }
 
   /**
@@ -544,6 +661,7 @@ export class RunStateStore {
    */
   finishPhase(phase: string): void {
     const phaseState = this.phase(phase);
+    const before = phaseState.status;
     const steps = Object.values(phaseState.steps);
     const failed = steps.find((s) => s.status === 'failed');
     if (failed) {
@@ -554,15 +672,23 @@ export class RunStateStore {
       phaseState.completed_at = this.timestamp();
     }
     this.save();
+
+    if (phaseState.status === before) return;
+    if (failed) {
+      this.emit({ type: 'phase_error', phase, status: 'failed', error: runEventError('step_failed') });
+    } else {
+      this.emit({ type: 'phase_complete', phase, status: 'completed' }, phaseState.completed_at);
+    }
   }
 
   /**
    * Close the run. With `failureMessage` the run fails. Otherwise it completes when
    * every step of every enabled phase is done, fails when any step failed, and is
    * paused when some steps were not run (for example a phase or step filter).
+   * The event log gets `failureCode`, and not the text in `failureMessage`.
    * @returns The run's final status
    */
-  finish(failureMessage?: string): RunStatus {
+  finish(failureMessage?: string, failureCode: RunErrorCode = 'run_failed'): RunStatus {
     const steps = Object.values(this.data.phases)
       .filter((p) => p.enabled !== false)
       .flatMap((p) => Object.values(p.steps));
@@ -582,7 +708,39 @@ export class RunStateStore {
       this.data.pause_reason = 'Not every step has run yet (phase or step filter)';
     }
     this.save();
+
+    const metadata: RunEventMetadata = {
+      run_status: this.data.status,
+      // A state file that a session wrote may lack the list
+      steps_completed: this.data.steps_completed?.length ?? 0,
+      ...usage(this.data.cost_usd, this.data.tokens_used),
+      failure_recoveries: this.data.failure_recoveries?.length ?? 0,
+    };
+    if (this.data.status === 'failed') {
+      const error = failureMessage !== undefined ? runEventError(failureCode) : runEventError('steps_failed', failedCount);
+      this.emit({ type: 'workflow_error', status: 'failed', metadata, error });
+    } else if (this.data.status === 'completed') {
+      this.emit({ type: 'workflow_complete', status: 'completed', metadata }, this.data.completed_at);
+    } else {
+      this.emit({ type: 'checkpoint', status: 'pending', metadata });
+    }
     return this.data.status;
+  }
+
+  /** Record a warning in the event log: what it is about, and the number of steps it is about, if it has one */
+  recordWarning(code: RunWarningCode, steps?: number): void {
+    this.emit({ type: 'warning', metadata: { code, steps } }, this.timestamp());
+  }
+
+  /** Steps first, as a plugin run records a phase it skips */
+  private emitSkippedPhase(phase: string, stepIds: string[]): void {
+    for (const step of stepIds) this.emit({ type: 'step_complete', phase, step, status: 'skipped' });
+    this.emit({ type: 'phase_skip', phase, status: 'skipped' });
+  }
+
+  /** Write an event for a transition that was just saved, at the time the state gives it */
+  private emit(event: RunEventInput, timestamp = this.data.updated_at): void {
+    this.events.append(event, timestamp);
   }
 
   private phase(name: string): RunPhaseState {

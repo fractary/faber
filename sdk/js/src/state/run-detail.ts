@@ -18,6 +18,7 @@ import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { parseRunId } from '../paths.js';
+import type { RunWarningCode } from './run-events.js';
 import type { RunStateStore } from './run-state.js';
 
 const DETAIL_DIR = 'detail';
@@ -26,7 +27,7 @@ export interface RunDetailOptions {
   /** Directory that a warning names the detail folder relative to */
   workingDirectory: string;
   /** Called once, the first time a file could not be written */
-  onWarning?: (message: string) => void;
+  onWarning?: (message: string, code: RunWarningCode) => void;
 }
 
 /** Variables that name a repository, which git sets for a hook and the programs it starts */
@@ -81,9 +82,9 @@ export class RunDetail {
         fs.writeFileSync(file, content, 'utf-8');
         return file;
       }
-      this.warn(`git did not confirm that ${this.displayDir()} is ignored, and a file there could be committed`);
+      this.warn('detail_not_ignored', `git did not confirm that ${this.displayDir()} is ignored, and a file there could be committed`);
     } catch {
-      this.warn(`${this.displayDir()} could not be written`);
+      this.warn('detail_not_written', `${this.displayDir()} could not be written`);
     }
     // Leave no empty detail folder behind, which would look like saved detail
     try {
@@ -112,9 +113,9 @@ export class RunDetail {
       : relative;
   }
 
-  private warn(why: string): void {
+  private warn(code: RunWarningCode, why: string): void {
     if (this.warned) return;
     this.warned = true;
-    this.options.onWarning?.(`Step output and error details of this run are not saved: ${why}`);
+    this.options.onWarning?.(`Step output and error details of this run are not saved: ${why}`, code);
   }
 }

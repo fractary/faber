@@ -127,6 +127,8 @@ RUN_DIR=".fractary/faber/runs/$RUN_ID"
 cat "$RUN_DIR/events.jsonl" | tail -50
 ```
 
+A run of `workflow-execute` has its log in `{plan_id}/{run_suffix}/events.jsonl`. Its lines hold codes and numbers in `metadata` and `error`, and no output: what a failed step printed is in `{run_suffix}/detail/`, on the machine that ran it.
+
 **Expected Output:**
 ```json
 [

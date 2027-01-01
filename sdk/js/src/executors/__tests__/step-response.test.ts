@@ -146,13 +146,29 @@ describe('applyStepResponse', () => {
 
   it('keeps a step that could not run failed', () => {
     const failed = agentResult('', { status: 'failure', error: 'Agent SDK error (error_max_turns)' });
-    expect(applyStepResponse(failed)).toBe(failed);
+    expect(applyStepResponse(failed)).toEqual({ ...failed, decided_by: 'executor_error' });
   });
 
   it('leaves shell command steps to their exit code', () => {
     const command = agentResult(json({ status: 'failure', message: 'm', errors: ['e'] }), {
-      metadata: { provider: 'command', duration_ms: 1 },
+      metadata: { provider: 'command', duration_ms: 1, exit_code: 0 },
     });
-    expect(applyStepResponse(command, { requireResponse: true })).toBe(command);
+    expect(applyStepResponse(command, { requireResponse: true })).toEqual({ ...command, decided_by: 'exit_code' });
+  });
+
+  it('says that a command which did not start was not decided by an exit code', () => {
+    const command = agentResult('', { status: 'failure', metadata: { provider: 'command', duration_ms: 1 } });
+    expect(applyStepResponse(command).decided_by).toBe('executor_error');
+  });
+
+  it.each([
+    ['response_block', json({ status: 'success', message: 'ok' })],
+    // A block that breaks the schema in other ways still decides the status
+    ['response_block', json({ status: 'failure', message: '' })],
+    ['response_block', json({ status: 'pending_input', message: 'Which?' })],
+    ['no_block', 'Done.'],
+    ['invalid_block', json({ status: 'finished', message: 'ok' })],
+  ])('says that %s decided the status', (decidedBy, output) => {
+    expect(applyStepResponse(agentResult(output)).decided_by).toBe(decidedBy);
   });
 });

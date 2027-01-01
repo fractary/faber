@@ -18,12 +18,47 @@ A cost or a token count that was not reported is absent. It is never zero.
 
 Most text in a record comes from outside: work item titles, prompts, messages. Treat every string as untrusted, also in a valid record.
 
+### The event log
+
+The runner writes one line to `{run_suffix}/events.jsonl`, beside the state file, at every transition of a run: the run, a phase or a step attempt starts or ends, a step runs again, an approval is asked for or given, and a warning. It writes the line after it has saved the state. The writer is `sdk/js/src/state/run-events.ts`.
+
+- **Only a line with `source: "runner"` counts as a fact,** and only when it matches the schema. An agent session writes files of its own in `{run_suffix}/events/`. Their IDs count separately.
+- **No content.** A line holds IDs, statuses, numbers, and codes and sentences from fixed lists. It leaves out `user`, `message` and `artifacts`, and an `error` never quotes the step. The state file may keep a failed step's own `message`; an event does not.
+- **`event_id`** counts from 1 and goes on when the run is resumed. A line that was cut off stays alone on its line, and its ID is used again.
+- **A log can lack lines.** The run goes on when its log cannot be written, and a run that was killed has no line for its end. Take a run's status from its state file.
+
+| `type` | `status` | In `metadata` |
+|---|---|---|
+| `workflow_start`, `workflow_resumed` | `started` | `record_version` of the state file (0 when it names none), `writer` of these lines, `workflow_id` |
+| `phase_start`, `phase_complete`, `phase_error`, `phase_skip` | `started`, `completed`, `failed`, `skipped` | Nothing. A phase that was under way when the run stopped does not start again |
+| `step_start` | `started` | `attempt`, counted across resumes |
+| `step_complete`, `step_error` | `completed`, `failed` | `attempt`, `result`, `decided_by`, `exit_code` of a command, `cost_usd`, `tokens_used`. The attempt's `duration_ms` is beside `metadata` |
+| `step_complete` | `skipped` | Nothing: a step of a phase that is disabled |
+| `step_retry` | None | `attempt` that will run, `reason`, and for an `on_failure` handler that ran `handler`, `handler_cost_usd` and `handler_tokens_used` |
+| `approval_request` | `pending` | `reasons`. The run stops, and this is its last line until it is resumed |
+| `approval_granted` | `completed` | Nothing |
+| `workflow_complete`, `workflow_error` | `completed`, `failed` | `run_status`, `steps_completed`, `cost_usd`, `tokens_used` and `failure_recoveries` of the whole run |
+| `checkpoint` | `pending` | The same, for a run that stopped `paused` |
+| `warning` | None | `code`, and `steps` when it is about a number of steps |
+
+| Field | Values |
+|---|---|
+| `decided_by` | `exit_code`, `response_block`, `no_block`, `invalid_block` (a block whose status is unknown), `executor_error` |
+| `reason` | `on_failure_retry`, `handler_asked_retry` |
+| `reasons` | `require_approval_for`, `phase_require_approval`, `pause_before_release` |
+| `code` of a warning | `detail_not_ignored`, `detail_not_written`, `permissions_bypassed`, `events_not_written` |
+| `error.code` of a step | `exit_code`, `reported_failure`, `pending_input`, `no_response_block`, `invalid_response_block`, `executor_error` |
+| `error.code` of a phase or a run | `step_failed`, `steps_failed`, `budget_spent`, `unknown_permission_mode`, `run_failed` |
+
+A later minor change can add types, fields and values.
+
 ### What the schemas do not check
 
 These checks are the reader's:
 
 - **IDs agree.** `run_id` is `{plan_id}-run-{run_suffix}`, the file is named `state-{run_suffix}.json`, and its folder is named `{plan_id}`. The state schema checks the form of each ID, not that they agree.
 - **The writer is known.** Any name passes. Count only `runner` as code, and treat every other name as self-reported.
+- **Event IDs are unique and in order.** The event schema checks one line at a time.
 
 ### Change the state schema
 
