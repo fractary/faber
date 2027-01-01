@@ -610,6 +610,15 @@ export class RunStateStore {
     return path.join(path.dirname(this.filePath), suffix, EVENTS_FILE);
   }
 
+  /** Whether the state file says what this store holds: nobody wrote it since. One that cannot be read counts as the same */
+  isOnDisk(): boolean {
+    try {
+      return JSON.stringify(JSON.parse(fs.readFileSync(this.filePath, 'utf-8'))) === JSON.stringify(this.data);
+    } catch {
+      return true;
+    }
+  }
+
   /** Set what is called once when the event log cannot be written. The run goes on without it */
   onEventWriteFailure(callback: (error: unknown) => void): void {
     this.events.onWriteFailure = callback;

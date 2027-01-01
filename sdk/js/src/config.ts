@@ -701,7 +701,7 @@ export function loadStateConfig(projectRoot?: string): StateConfig {
 // Plugin Configuration (Simplified v2)
 // ============================================================================
 
-import { FABER_DEFAULTS, RUN_SAVE_MODES } from './defaults.js';
+import { FABER_DEFAULTS, RUN_SAVE_MODES, runSaveValue } from './defaults.js';
 import type { FaberPluginConfig, LegacyFaberPluginConfig } from './types.js';
 
 /** Path to unified config file */
@@ -870,7 +870,7 @@ export function loadFaberPluginConfig(
   checkDeprecatedFields(rawConfig);
 
   // Get faber section
-  const faberSection = rawConfig['faber'] as Record<string, unknown> | undefined;
+  let faberSection = rawConfig['faber'] as Record<string, unknown> | undefined;
   if (!faberSection) {
     if (options?.allowMissing) {
       return defaultConfig;
@@ -881,6 +881,14 @@ export function loadFaberPluginConfig(
       'Run the following command to initialize:',
       '  fractary-faber config init',
     ]);
+  }
+
+  // `readRunSave` reads the same value
+  const { runs: runsSection, ...otherSections } = faberSection;
+  if (runsSection === null) {
+    faberSection = otherSections;
+  } else if (typeof runsSection === 'object' && !Array.isArray(runsSection) && 'save' in runsSection) {
+    faberSection = { ...otherSections, runs: { ...runsSection, save: runSaveValue(runsSection.save) } };
   }
 
   // Check if this is legacy format (has workflow.config_path or workflows array)

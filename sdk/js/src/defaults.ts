@@ -5,6 +5,8 @@
  * These values are used when not specified in the project config.
  */
 
+import { substituteEnvVars } from '@fractary/core/common/yaml-config';
+
 import type { AutonomyLevel } from './types.js';
 
 /**
@@ -21,6 +23,15 @@ export const FABER_PATHS = {
 
 /** How a run can be saved, as `faber.runs.save` and FABER_RUNS_SAVE name it */
 export const RUN_SAVE_MODES = ['local', 'push', 'required'] as const;
+
+/**
+ * What `faber.runs.save` in a config says, for every reader of one: a `${VAR}` in it is
+ * filled in, and null and empty text say nothing. Any other value is given back as it is
+ */
+export function runSaveValue(value: unknown): unknown {
+  const filled = typeof value === 'string' ? substituteEnvVars(value, false) : value;
+  return filled === null || filled === '' ? undefined : filled;
+}
 
 /**
  * `local` writes a run's git ref and pushes nothing. `push` also pushes it, and goes on

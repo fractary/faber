@@ -107,9 +107,9 @@ export type RunSaveReason =
 export type RunPushReason =
   /** The repository has no remote to push to */
   | 'no_remote'
-  /** The code host answered, and did not take it */
+  /** The code host answered and does not have it: it did not take it, or a hook of the project stopped the push */
   | 'push_refused'
-  /** Git could not push: no connection, no sign-in, or a hook that stopped it */
+  /** The code host did not answer: no connection, or no sign-in */
   | 'push_failed'
   /** The time for a push was over */
   | 'push_timeout';
@@ -133,7 +133,9 @@ export type RunWarningCode =
   /** The run's ref does not have the last save. `reason` says why */
   | 'save_not_written'
   /** The last save is only on this machine, although the setting asks for a push. `reason` says why */
-  | 'save_not_pushed';
+  | 'save_not_pushed'
+  /** The setting for saves could not be read, so the saves stay on this machine */
+  | 'save_setting_not_read';
 
 /** Why a step, a phase or a run failed */
 export type RunErrorCode =
@@ -286,6 +288,8 @@ export class RunEventLog {
   private eventsLost = false;
   /** ID of the next event. Unknown until the log is read, and after a failed write */
   private nextId?: number;
+  /** The log as it was after the last write. A step can remove the folder it is in, with the worktree */
+  private text?: string;
 
   constructor(
     private readonly file: string,
@@ -295,15 +299,29 @@ export class RunEventLog {
   /** Write one event in one append, with the warning about lost events before it if there were any */
   append(event: RunEventInput, timestamp: string): void {
     try {
-      const id = this.nextId ?? (fs.existsSync(this.file) ? highestEventId(fs.readFileSync(this.file, 'utf-8')) : 0) + 1;
+      const exists = fs.existsSync(this.file);
+      if (this.nextId === undefined || this.text === undefined) {
+        if (exists) this.text = fs.readFileSync(this.file, 'utf-8');
+        this.text ??= '';
+      }
+      const id = this.nextId ?? highestEventId(this.text) + 1;
       this.nextId = undefined;
       const events: RunEventInput[] = this.eventsLost
         ? [{ type: 'warning', metadata: { code: 'events_not_written' } }, event]
         : [event];
       const lines = events.map((each, i) => `${this.line(each, id + i, timestamp)}\n`).join('');
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      // A line that was cut off stays as it is, and is never joined with this one
-      fs.appendFileSync(this.file, `${endsInsideLine(this.file) ? '\n' : ''}${lines}`, 'utf-8');
+      if (exists) {
+        // A line that was cut off stays as it is, and is never joined with this one
+        const added = `${endsInsideLine(this.file) ? '\n' : ''}${lines}`;
+        fs.appendFileSync(this.file, added, 'utf-8');
+        this.text += added;
+      } else {
+        // A log that was removed while the run goes on is written again as a whole
+        const whole = `${this.text}${this.text === '' || this.text.endsWith('\n') ? '' : '\n'}${lines}`;
+        fs.writeFileSync(this.file, whole, { encoding: 'utf-8', flag: 'wx' });
+        this.text = whole;
+      }
       this.nextId = id + events.length;
       this.eventsLost = false;
     } catch (error) {

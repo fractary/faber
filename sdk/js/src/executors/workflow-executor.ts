@@ -52,7 +52,7 @@ import { RunDetail } from '../state/run-detail.js';
 import type { RunDetailLog } from '../state/run-detail.js';
 import { ARCHIVE_TIMEOUT_MS, archiveRunDetail } from '../state/run-detail-archive.js';
 import type { RunDetailArchive, RunDetailArchiveOutcome, RunStepAttempt } from '../state/run-detail-archive.js';
-import { RunSaver } from '../state/run-save.js';
+import { RunSaver, copyRefused } from '../state/run-save.js';
 import type { RunSaveMode } from '../defaults.js';
 
 // ============================================================================
@@ -186,9 +186,13 @@ export interface WorkflowExecuteOptions {
    * step attempt and at every stop, and push it unless this is `local`: `readRunSave` reads
    * the setting. Without it, or without `runState`, no ref is written. A save that fails is a
    * warning, and with `required` the run stops before its next step. In each mode the run
-   * stops, failed, when another runner saved it meanwhile
+   * stops, failed, when another runner saved it meanwhile, and is not started at all when
+   * another runner has it: `execute` then throws a RunNotStartedError, and the record is
+   * as it was
    */
   save?: RunSaveMode;
+  /** The setting for `save` could not be read: the run's log and its warnings say so */
+  saveSettingNotRead?: boolean;
   /** Longest that one push of a save may take, in milliseconds (default 120000) */
   savePushTimeoutMs?: number;
 }
@@ -209,6 +213,8 @@ interface FailureDecision {
   reason?: string;
   /** What the on_failure handler's session cost, when one ran */
   handlerCostUsd?: number;
+  /** Why neither a retry nor the handler could start, if it was for the run's saves */
+  saveError?: RunSaveErrorCode;
 }
 
 /** A failed step attempt, with what handling its on_failure needs */
@@ -337,13 +343,16 @@ export class WorkflowExecutor {
     options: WorkflowExecuteOptions,
   ): Promise<WorkflowExecuteResult> {
     const { runState, save: mode } = options;
-    // It reads the run's ref now, before anything happens
+    if (runState?.state.error_code === 'other_runner') throw copyRefused(runState.runId);
     const saver = runState && mode && new RunSaver(runState, {
       mode,
       workingDirectory: options.workingDirectory || process.cwd(),
       pushTimeoutMs: options.savePushTimeoutMs,
     });
     try {
+      // Before anything happens, and before the record is changed
+      const notStarted = await saver?.claim();
+      if (notStarted) throw notStarted;
       return await this.run(workflow, options, saver);
     } finally {
       saver?.end();
@@ -468,6 +477,10 @@ export class WorkflowExecutor {
       throw error;
     }
     if (bypass.length > 0) warn(bypassWarning(bypass), 'permissions_bypassed', bypass.length);
+    if (options.saveSettingNotRead) {
+      warn('The setting faber.runs.save could not be read from .fractary/config.yaml, so the record of this run stays on this machine', 'save_setting_not_read');
+    }
+    saver?.reportClaim();
 
     // Count total steps
     for (const phaseName of PHASE_ORDER) {
@@ -630,10 +643,6 @@ export class WorkflowExecutor {
             failure = { action: 'stop', reason: 'the run\'s budget is spent' };
             break;
           }
-          if (result) {
-            saveError = await saver?.whyNotStart();
-            if (saveError) break;
-          }
           attempt++;
           const attemptConfig = withinBudget(runtimeConfig, left);
           context.runtimeConfig = attemptConfig;
@@ -703,6 +712,7 @@ export class WorkflowExecutor {
             saver,
           });
           spentUsd += failure.handlerCostUsd ?? 0;
+          saveError = failure.saveError;
           if (failure.action !== 'retry') break;
           retriesUsed.set(phaseName, (retriesUsed.get(phaseName) ?? 0) + 1);
           options.onStepRetry?.(phaseName, step, attempt + 1, failure.reason ?? 'retry');
@@ -1064,6 +1074,8 @@ export class WorkflowExecutor {
    * Any other value stops the run. Retries are counted per phase, against its
    * `max_retries`, across resumes of the run. The reason is saved in the
    * committed state file, so it quotes nothing the command wrote.
+   * When the run's saves keep the retry or the command from starting, nothing
+   * is recorded and no retry is used up: the run stops for its saves.
    */
   private async handleFailure(failed: FailedAttempt): Promise<FailureDecision> {
     const { step, phaseName, phase, workflow, attempt, retriesUsed, options } = failed;
@@ -1078,6 +1090,12 @@ export class WorkflowExecutor {
       ? `no retries left (max_retries ${maxRetries})`
       : `the ${phaseName} phase allows no retries (max_retries 0)`;
 
+    const budgetSpent = failed.budgetLeftUsd !== undefined && failed.budgetLeftUsd <= 0;
+    if (!budgetSpent && (onFailure.startsWith('/') || (onFailure === 'retry' && retryLeft))) {
+      const saveError = await failed.saver?.whyNotStart();
+      if (saveError) return { action: 'stop', saveError };
+    }
+
     let decision: FailureDecision & { action: 'retry' | 'stop' };
     let handlerStatus: ExecutorResult['status'] | undefined;
     let handlerUsage: Pick<ExecutorResult['metadata'], 'cost_usd' | 'tokens_used'> = {};
@@ -1085,10 +1103,8 @@ export class WorkflowExecutor {
       decision = retryLeft
         ? { action: 'retry', reason: `on_failure is retry, ${nextRetry}` }
         : { action: 'stop', reason: `on_failure is retry, but ${noRetries}` };
-    } else if (onFailure.startsWith('/') && failed.budgetLeftUsd !== undefined && failed.budgetLeftUsd <= 0) {
+    } else if (onFailure.startsWith('/') && budgetSpent) {
       decision = { action: 'stop', reason: 'the run\'s budget is spent, so the on_failure handler did not run' };
-    } else if (onFailure.startsWith('/') && await failed.saver?.whyNotStart()) {
-      decision = { action: 'stop', reason: 'a save of the run is missing on the code host, so the on_failure handler did not run' };
     } else if (onFailure.startsWith('/')) {
       const handlerResult = await this.runFailureHandler(onFailure, failed, maxRetries);
       handlerStatus = handlerResult.status;

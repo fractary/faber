@@ -38,6 +38,7 @@ import {
   mayNameApprover,
   readDetailArchive,
   readRunSave,
+  RunNotStartedError,
 } from '@fractary/faber';
 import type { RunDetailArchiveOutcome, RunSaveErrorCode, RunState } from '@fractary/faber';
 import { parsePositiveInteger } from '../../utils/validation.js';
@@ -876,11 +877,14 @@ export function createWorkflowExecuteCommand(): Command {
           console.log(chalk.gray(`Run: ${runState.runId}${options.resume ? ' (resumed)' : ''}`));
           console.log(chalk.gray(`State: ${path.relative(process.cwd(), runState.statePath)}`));
         }
-        if (save === undefined) {
+        if (save.from === 'default') {
           // With --json, stdout holds the result only
           (options.json ? console.error : console.log)(chalk.gray(
             'Saves: the record of this run stays on this machine. To push it to the code host, set faber.runs.save or FABER_RUNS_SAVE to push or required'
           ));
+        } else if (save.from === 'unreadable' && options.json) {
+          // Without --json, the run's own warning is printed
+          console.error(chalk.yellow('Saves: faber.runs.save could not be read from .fractary/config.yaml, so the record of this run stays on this machine'));
         }
 
         // Execute
@@ -901,7 +905,9 @@ export function createWorkflowExecuteCommand(): Command {
             cliHarness: options.harness as any,
             cliModel: options.model,
             runState,
-            save: save ?? 'local',
+            save: save.mode,
+            // The run warns about it
+            saveSettingNotRead: save.from === 'unreadable',
             detailArchive: readDetailArchive(workingDirectory),
             onDetailArchive: (outcome: RunDetailArchiveOutcome) => {
               archiveTimedOut = outcome.reason === 'timeout';
@@ -1032,7 +1038,7 @@ export function createWorkflowExecuteCommand(): Command {
           process.exit(0);
         }
       } catch (error) {
-        if (runState && !options.json) {
+        if (runState && !options.json && !(error instanceof RunNotStartedError)) {
           console.error(chalk.cyan(`To resume: fractary-faber workflow-execute ${planPath} --resume ${runState.runId}`));
         }
         handleWorkflowError(error, options);

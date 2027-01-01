@@ -233,7 +233,8 @@
               "events_not_written",
               "fact_not_written",
               "save_not_written",
-              "save_not_pushed"
+              "save_not_pushed",
+              "save_setting_not_read"
             ]
           },
           "steps": { "type": "integer", "minimum": 0 },
