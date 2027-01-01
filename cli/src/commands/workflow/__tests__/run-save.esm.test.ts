@@ -240,6 +240,49 @@ describe('the saves of workflow-execute', () => {
     }
   });
 
+  it.each<[string, (pid: number) => string | undefined]>([
+    ['no file', () => undefined],
+    ['the file of a dead process', (pid) => JSON.stringify({ host: os.hostname(), pid })],
+    ['a file that cannot be read', () => '{"ho'],
+  ])('have one runner when many start at the same moment over %s', async (_label, content) => {
+    const planPath = await writePlan('!true', '!false');
+    await execute(planPath);
+    const { state } = record(planPath);
+    const file = path.join(root, '.git', 'faber', 'runs', `${state.run_id}.alive`);
+    const dead = spawnSync(process.execPath, ['-e', '']).pid;
+    const sdk = pathToFileURL(path.join(REPO_ROOT, 'sdk', 'js', 'dist', 'index.js')).href;
+    // Each waits for the word to start, and the one that wins for the end of its input
+    const script = `
+      import { RunSaver, RunStateStore } from ${JSON.stringify(sdk)};
+      const runState = RunStateStore.load(${JSON.stringify(path.dirname(planPath))}, ${JSON.stringify(state.run_id)});
+      const saver = new RunSaver(runState, { mode: 'local', workingDirectory: ${JSON.stringify(root)} });
+      process.stdin.once('data', async () => {
+        const refused = await saver.claim();
+        process.stdout.write(refused ? refused.reason : 'won');
+        if (refused) process.exit();
+      });
+      process.stdin.on('end', () => { saver.end(); process.exit(); });
+      process.stdout.write('ready ');`;
+    for (let round = 0; round < 4; round++) {
+      const text = content(dead);
+      if (text !== undefined) fs.writeFileSync(file, text);
+      const starts = Array.from({ length: 8 }, () => spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['pipe', 'pipe', 'ignore'] }));
+      const said = starts.map(() => '');
+      const ends = starts.map((start) => new Promise((resolve) => start.once('close', resolve)));
+      const until = async (word: RegExp) => {
+        for (let i = 0; i < 400 && !said.every((each) => word.test(each)); i++) await new Promise((resolve) => setTimeout(resolve, 25));
+      };
+      starts.forEach((start, i) => start.stdout.on('data', (part) => { said[i] += String(part); }));
+      await until(/ready /);
+      for (const start of starts) start.stdin.write('go');
+      await until(/ready \w+/);
+      for (const start of starts) start.stdin.end();
+      await Promise.all(ends);
+      expect(said.sort()).toEqual([...Array(7).fill('ready runner_alive'), 'ready won']);
+      expect(fs.readdirSync(path.dirname(file))).toEqual([]);
+    }
+  }, 60_000);
+
   it.each(['SIGINT', 'SIGTERM', 'SIGHUP'] as const)('do not go on with a push when the runner ends by %s', async (signal) => {
     const planPath = await writePlan();
     const pids = path.join(dir, 'pids');

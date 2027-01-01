@@ -74,6 +74,23 @@ describe('readRunSave', () => {
     expect(loaded()).toBe('push');
   });
 
+  it('reads no other folder\'s config for a project in a subfolder of a linked worktree', () => {
+    const git = (...args: string[]): void => void execFileSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@y.invalid', ...args], { cwd: root, stdio: 'ignore' });
+    git('init', '-q');
+    git('commit', '-q', '--allow-empty', '-m', 'first');
+    configure('faber:\n  runs:\n    save: push\n');
+    const linked = path.join(root, 'linked');
+    git('worktree', 'add', '-q', '--detach', linked);
+    const project = path.join(linked, 'pkg', 'app');
+    fs.mkdirSync(project, { recursive: true });
+    expect(readRunSave(project, {})).toEqual(unset);
+    // That of the same project in the main checkout is its own
+    const own = path.join(root, 'pkg', 'app', '.fractary');
+    fs.mkdirSync(own, { recursive: true });
+    fs.writeFileSync(path.join(own, 'config.yaml'), 'faber:\n  runs:\n    save: required\n');
+    expect(readRunSave(project, {})).toEqual({ mode: 'required', from: 'config' });
+  });
+
   it('takes the environment before the config, unless the variable is empty', () => {
     configure('faber:\n  runs:\n    save: push\n');
     expect(read('required')).toEqual({ mode: 'required', from: 'environment' });

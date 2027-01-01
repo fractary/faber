@@ -25,6 +25,8 @@ import { RunStateStore } from '../../state/run-state.js';
 
 const MARKER = 'purple-walrus';
 const PLAN = 'acme-widgets-7';
+/** The server that comes with git is not in every package of it */
+const HTTP_BACKEND = path.join(spawnSync('git', ['--exec-path'], { encoding: 'utf-8' }).stdout.trim(), 'git-http-backend');
 const RUNNER = 'FABER runner <runner@faber.invalid>';
 
 describe('the saves of a run', () => {
@@ -40,6 +42,8 @@ describe('the saves of a run', () => {
   let during: Record<string, () => unknown>;
   /** The steps that ran, in order */
   let ran: string[];
+  /** Every run that the test started */
+  let running: Array<Promise<unknown>>;
 
   const agent: Executor = {
     provider: 'claude-agent',
@@ -95,13 +99,16 @@ describe('the saves of a run', () => {
     statuses = [];
     during = {};
     ran = [];
+    running = [];
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    // A run that a failed test left would make its folder again
+    await Promise.allSettled(running);
     for (const key of Object.keys(process.env)) if (!(key in savedEnv)) delete process.env[key];
     Object.assign(process.env, savedEnv);
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }, 60_000);
 
   const newRun = (): RunStateStore =>
     RunStateStore.create(planDir, { planId: PLAN, workId: '7', workflowId: 'default', phases: workflow.phases });
@@ -109,7 +116,9 @@ describe('the saves of a run', () => {
   const run = (runState: RunStateStore, options: Partial<WorkflowExecuteOptions> = {}): Promise<WorkflowExecuteResult> => {
     const registry = new ExecutorRegistry();
     registry.register('claude-agent', () => agent);
-    return new WorkflowExecutor(registry).execute(workflow, { workId: '7', workingDirectory: root, runState, save: 'local', ...options });
+    const result = new WorkflowExecutor(registry).execute(workflow, { workId: '7', workingDirectory: root, runState, save: 'local', ...options });
+    running.push(result);
+    return result;
   };
   const refOf = (runState: RunStateStore): string => `refs/faber/runs/${runState.runId}`;
   const suffixOf = (runState: RunStateStore): string => runState.runId.split('-run-')[1];
@@ -666,14 +675,101 @@ describe('the saves of a run', () => {
       const copy = copyTo(linked);
       expect(await run(resumed(runState), { save })).toMatchObject({ run_status: 'completed' });
       await refused(resumed(runState, copy), 'copy_behind', { save, workingDirectory: linked });
-      // A log that is as long and says something else is no better
+      // A log that says something else is no better, and the error says what it is
       fs.copyFileSync(runState.statePath, path.join(copy, path.basename(runState.statePath)));
       fs.writeFileSync(path.join(copy, suffixOf(runState), 'events.jsonl'), fs.readFileSync(runState.eventsPath, 'utf-8').replace('"started"', '"stARTed"'));
-      await refused(resumed(runState, copy), 'copy_behind', { save, workingDirectory: linked });
+      await refused(resumed(runState, copy), 'copy_differs', { save, workingDirectory: linked });
       // The whole log is one to go on from, also with more lines
       fs.copyFileSync(runState.eventsPath, path.join(copy, suffixOf(runState), 'events.jsonl'));
       fs.appendFileSync(path.join(copy, suffixOf(runState), 'events.jsonl'), '{"event_id":99}\n');
       expect(await run(resumed(runState, copy), { save, workingDirectory: linked })).toMatchObject({ run_status: 'completed' });
+    });
+
+    it.each<[string, (log: string) => string]>([
+      ['has the line breaks of another system', (log): string => log.replace(/\n/g, '\r\n')],
+      ['lost the line break at its end', (log): string => log.trimEnd()],
+      ['has both', (log): string => log.trimEnd().replace(/\n/g, '\r\n')],
+      ['has more lines', (log): string => `${log}{"event_id":99}\n{"cut`],
+    ])('do not keep a log from going on that %s', async (_label, change) => {
+      const runState = await stopped('push');
+      fs.writeFileSync(runState.eventsPath, change(fs.readFileSync(runState.eventsPath, 'utf-8')));
+      // Written again with other spaces and another order, the state is still the same
+      const { updated_at: time, ...rest } = saved(runState);
+      fs.writeFileSync(runState.statePath, JSON.stringify({ updated_at: time, ...rest }));
+      expect(await run(resumed(runState), { save: 'push' })).toMatchObject({ run_status: 'completed' });
+      expect(inSave(tip(runState, remote) ?? '', `${suffixOf(runState)}/events.jsonl`)).toBe(fs.readFileSync(runState.eventsPath, 'utf-8'));
+    });
+
+    it.each<[string, (runState: RunStateStore) => void]>([
+      ['lost its last line', (runState): void => fs.writeFileSync(runState.eventsPath, fs.readFileSync(runState.eventsPath, 'utf-8').split('\n').slice(0, -2).join('\n'))],
+      ['is gone', (runState): void => fs.rmSync(path.dirname(runState.eventsPath), { recursive: true })],
+      ['has an older state beside it', (runState): void => fs.writeFileSync(runState.statePath, JSON.stringify({ ...saved(runState), updated_at: '2020-01-01T00:00:00.000Z' }))],
+    ])('hold the whole record when the log here %s, and the error says how to get it', async (_label, change) => {
+      const runState = await stopped('local');
+      const whole = [runState.statePath, runState.eventsPath].map((file) => fs.readFileSync(file, 'utf-8'));
+      change(runState);
+      const error = await run(resumed(runState)).then(() => undefined, (thrown: Error) => thrown);
+      expect(error).toMatchObject({ reason: 'copy_behind' });
+      expect(error?.message).toContain(`older than the last save`);
+      expect(error?.message).not.toContain('another runner');
+      expect(error?.message).toContain(`git show ${refOf(runState)}:<file>`);
+      expect(ran).toEqual(['code', 'test']);
+      for (const file of [runState.statePath, runState.eventsPath]) {
+        const name = path.relative(planDir, file);
+        expect(error?.message).toContain(name);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, inSave(tip(runState) ?? '', name));
+      }
+      expect([runState.statePath, runState.eventsPath].map((file) => fs.readFileSync(file, 'utf-8'))).toEqual(whole);
+      expect(await run(resumed(runState))).toMatchObject({ run_status: 'completed' });
+    });
+
+    it.each<[string, (ref: string) => void]>([
+      ['lost', (ref): void => void git('update-ref', '-d', ref)],
+      ['broken', (ref): void => fs.writeFileSync(path.join(root, '.git', ref), 'garbage\n')],
+    ])('are fetched when the ref here is %s, as the error says', async (what, change) => {
+      const runState = await stopped('push');
+      change(refOf(runState));
+      const error = await run(resumed(runState), { save: 'push' }).then(() => undefined, (thrown: Error) => thrown);
+      expect(error).toMatchObject({ reason: 'remote_ahead' });
+      const fetch = `git fetch origin ${refOf(runState)}:${refOf(runState)}`;
+      expect(error?.message).toContain(`\`${fetch}\``);
+      if (what === 'broken') {
+        expect(error?.message).toContain('Delete it');
+        fs.rmSync(path.join(root, '.git', refOf(runState)));
+      }
+      git(...fetch.split(' ').slice(1));
+      expect(await run(resumed(runState), { save: 'push' })).toMatchObject({ run_status: 'completed' });
+    });
+
+    it('are not taken for another runner\'s when git does not say how two saves stand to each other', async () => {
+      const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf-8' }).trim();
+      fs.mkdirSync(path.join(dir, 'bin'));
+      const fail = (what: string): void => fs.writeFileSync(path.join(dir, 'bin', 'git'), `#!/bin/bash\ncase "$*" in ${what}) exit 128;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+      for (const what of ['*merge-base*', '*cat-file\\ -e*']) {
+        statuses = ['success', 'failure'];
+        const runState = newRun();
+        await run(runState, { save: 'push' });
+        statuses = ['failure'];
+        // The remote stays behind
+        await run(resumed(runState), { save: 'local' });
+        const before = process.env.PATH;
+        fail(what);
+        process.env.PATH = `${path.join(dir, 'bin')}:${before}`;
+        statuses = ['failure'];
+        const from = events(runState).length;
+        expect(await run(resumed(runState), { save: 'push' })).toMatchObject({ run_status: 'failed' });
+        expect(saved(runState)).not.toHaveProperty('error_code');
+        expect(events(runState)[from + 1].metadata).toEqual({ code: 'save_not_pushed', reason: 'push_failed' });
+        // A hook stops the push, and then the same question has no answer
+        fs.writeFileSync(path.join(root, '.git', 'hooks', 'pre-push'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+        statuses = ['failure'];
+        expect(await run(resumed(runState), { save: 'push' })).toMatchObject({ run_status: 'failed' });
+        expect(saved(runState)).not.toHaveProperty('error_code');
+        expect(await run(resumed(runState), { save: 'required' })).toMatchObject({ error_code: 'save_required' });
+        fs.rmSync(path.join(root, '.git', 'hooks', 'pre-push'));
+        process.env.PATH = before;
+      }
     });
 
     it.each(['push', 'required'] as const)('keep a clone that lacks them from starting, however often it is asked: %s', async (save) => {
@@ -857,7 +953,7 @@ describe('the saves of a run', () => {
     expect(gitIn(remote, 'for-each-ref', '--format=%(refname)').split('\n')).toEqual([refOf(runState), 'refs/heads/main']);
   });
 
-  describe('to a code host that wants a password', () => {
+  (fs.existsSync(HTTP_BACKEND) ? describe : describe.skip)('to a code host that wants a password', () => {
     let server: http.Server;
     /** An askpass program, set in one of the ways that git knows */
     const askpass = (how: string, answer: string): void => {
@@ -871,7 +967,6 @@ describe('the saves of a run', () => {
       for (const name of ['GIT_ASKPASS', 'SSH_ASKPASS']) delete process.env[name];
       process.env.no_proxy = '127.0.0.1';
       gitIn(remote, 'config', 'http.receivepack', 'true');
-      const backend = path.join(gitIn(root, '--exec-path'), 'git-http-backend');
       const password = `Basic ${Buffer.from(`jo:${MARKER}`).toString('base64')}`;
       server = http.createServer((request, response) => {
         if (request.headers.authorization !== password) {
@@ -880,7 +975,7 @@ describe('the saves of a run', () => {
         }
         // The server that comes with git is a CGI program
         const url = new URL(request.url ?? '/', 'http://localhost');
-        const cgi = spawn(backend, [], {
+        const cgi = spawn(HTTP_BACKEND, [], {
           stdio: ['pipe', 'pipe', 'ignore'],
           env: {
             ...process.env, GIT_PROJECT_ROOT: dir, GIT_HTTP_EXPORT_ALL: '1', REMOTE_USER: 'jo', REQUEST_METHOD: request.method, PATH_INFO: url.pathname,
@@ -888,6 +983,7 @@ describe('the saves of a run', () => {
             HTTP_CONTENT_ENCODING: String(request.headers['content-encoding'] ?? ''),
           },
         });
+        cgi.on('error', () => response.writeHead(500).end());
         request.pipe(cgi.stdin);
         const parts: Buffer[] = [];
         cgi.stdout.on('data', (part: Buffer) => parts.push(part));
@@ -953,6 +1049,32 @@ describe('the saves of a run', () => {
     expect(fs.readFileSync(pids, 'utf-8').trim().split('\n')).toHaveLength(2);
     expect(warnings(runState)).toEqual(['save_not_pushed push_timeout']);
   }, 30_000);
+
+  it.each(['prepared', 'committed'])('leave no lock when git is stopped at its limit in a hook, and are written again: %s', async (state) => {
+    fs.writeFileSync(path.join(root, '.git', 'hooks', 'reference-transaction'),
+      `#!/bin/sh\ncat > /dev/null\nif [ "$1" = ${state} ] && mkdir '${dir}/once' 2>/dev/null; then sleep 30; fi\n`, { mode: 0o755 });
+    const runState = newRun();
+    expect(await run(runState)).toMatchObject({ run_status: 'completed' });
+    expect(fs.readdirSync(path.join(root, '.git', 'refs', 'faber', 'runs'))).toEqual([runState.runId]);
+    // Once the ref has moved, the save is there
+    expect(warnings(runState)).toEqual(state === 'prepared' ? ['save_not_written git_failed'] : []);
+    expect(saves(runState)).toHaveLength(state === 'prepared' ? 2 : 3);
+    expect(stateIn(tip(runState) ?? '', runState).status).toBe('completed');
+  }, 40_000);
+
+  it('are pushed to a remote that only the worktree\'s own config has', async () => {
+    git('remote', 'remove', 'origin');
+    git('config', 'extensions.worktreeConfig', 'true');
+    const linked = path.join(dir, 'linked');
+    git('worktree', 'add', '-q', '--detach', linked);
+    gitIn(linked, 'config', '--worktree', 'remote.origin.url', remote);
+    const folder = path.join(linked, '.fractary', 'faber', 'runs', PLAN);
+    fs.cpSync(planDir, folder, { recursive: true });
+    const runState = RunStateStore.create(folder, { planId: PLAN, workId: '7', workflowId: 'default', phases: workflow.phases });
+    expect(await run(runState, { save: 'push', workingDirectory: linked })).toMatchObject({ run_status: 'completed' });
+    expect(warnings(runState)).toEqual([]);
+    expect(tip(runState, remote)).toBe(tip(runState));
+  });
 
   it('end a git that does not stop when it is asked to', async () => {
     const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf-8' }).trim();
@@ -1045,6 +1167,18 @@ describe('the saves of a run', () => {
       }
       expect(fs.readFileSync(aliveFile(runState), 'utf-8')).toBe(theirs);
     });
+
+    it('can be taken although another start was killed while it took it', async () => {
+      const runState = newRun();
+      fs.mkdirSync(`${aliveFile(runState)}.lock`, { recursive: true });
+      let there = false;
+      during.code = () => {
+        there = fs.existsSync(aliveFile(runState));
+      };
+      expect(await run(runState)).toMatchObject({ run_status: 'completed' });
+      expect(there).toBe(true);
+      expect(fs.readdirSync(path.dirname(aliveFile(runState)))).toEqual([]);
+    }, 20_000);
 
     it('that is a folder stays one, and nothing is left beside it', async () => {
       const runState = newRun();
