@@ -51,7 +51,7 @@ The state file is meant to be committed, so a CLI run saves no step output in it
 
 ### Schema
 
-CLI runs write version 1 of the run record. Its schema is [state.schema.json](../config/state.schema.json), with an example in [state.example.json](../config/state.example.json). Plugin runs write no `record_version` yet, so their state files are version 0.
+CLI runs write version 1 of the run record. Its schema is [state.schema.json](../config/state.schema.json), with an example in [state.example.json](../config/state.example.json). Plugin runs write no `record_version`, so their state files are version 0. Their `writer.name` is `session`, also when a session takes over a run that the CLI started.
 
 The example below is an older shape:
 

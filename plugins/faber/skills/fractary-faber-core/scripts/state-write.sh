@@ -12,6 +12,8 @@
 #   - Atomic write (temp file + mv)
 #   - Automatic backup before write
 #   - Timestamp update
+#   - Names the plugin's session as the record's writer, also on a run that the
+#     CLI's runner created: what a session writes is self-reported
 #   - JSON validation
 
 set -euo pipefail
@@ -45,8 +47,10 @@ if ! echo "$NEW_STATE" | jq empty 2>/dev/null; then
     exit 1
 fi
 
-# Update timestamp (before acquiring lock)
-NEW_STATE=$(echo "$NEW_STATE" | jq --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.updated_at = $ts')
+# Update timestamp and writer (before acquiring lock)
+PLUGIN_VERSION=$(jq -r '.version' "$SCRIPT_DIR/../../../.claude-plugin/plugin.json" 2>/dev/null) || PLUGIN_VERSION="unknown"
+NEW_STATE=$(echo "$NEW_STATE" | jq --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg version "$PLUGIN_VERSION" \
+    '.updated_at = $ts | .writer = {name: "session", version: $version}')
 
 # Temp file for atomic write
 TEMP_FILE="${STATE_FILE}.tmp.$$"

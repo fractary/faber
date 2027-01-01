@@ -161,6 +161,7 @@ PROTOCOL_FILE=$(bash -c '
 ')
 Read the protocol file at ${PROTOCOL_FILE}
 PLUGIN_DIR="${PROTOCOL_FILE%/docs/workflow-orchestration-protocol.md}"
+PLUGIN_VERSION=$(jq -r '.version' "$PLUGIN_DIR/.claude-plugin/plugin.json")
 ```
 
 Keep `PLUGIN_DIR` (the installed `plugins/faber` folder): later steps run the plugin's scripts from it, since paths such as `plugins/faber/...` only exist inside the faber repository.
@@ -180,6 +181,9 @@ const workItems = fullPlan.items;
 const autonomy = fullPlan.autonomy || "guarded";
 const work_id = workItems.length === 1 ? workItems[0].work_id : null;
 const source_id = work_id;
+
+// Names this session as the writer of the state file: what it records is self-reported
+const sessionWriter = { name: "session", version: PLUGIN_VERSION };
 
 // Compute state path
 function getStatePath(runId) {
@@ -216,6 +220,12 @@ if (resume_run_id) {
   runId = resume_run_id;
   statePath = getStatePath(runId);
   state = JSON.parse(read the file at statePath);
+  // The run may be one that workflow-execute started. Take it over before any step runs,
+  // and leave every other field as it is, record_version too
+  if (state.writer?.name !== sessionWriter.name || state.writer?.version !== sessionWriter.version) {
+    state.writer = sessionWriter;
+    Write the state JSON to {statePath}
+  }
   // Restore workflow from state if saved
   // Set eventRunId for event routing (split on the last "-run-": plan IDs may contain it)
   const runSuffix = runId.substring(runId.lastIndexOf('-run-') + '-run-'.length);
@@ -230,7 +240,9 @@ if (resume_run_id) {
   statePath = getStatePath(runId);
   const eventRunId = `${plan_id}/${timestamp}`;
 
+  // No record_version: only the CLI's runner writes version 1
   const initialState = {
+    writer: sessionWriter,
     run_id: runId,
     plan_id: plan_id,
     work_id: work_id,

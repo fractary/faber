@@ -74,8 +74,9 @@
           "status": "completed",
           "started_at": "2030-05-06T07:08:43.000Z",
           "attempts": 1,
-          "result": "success",
+          "result": "warning",
           "completed_at": "2030-05-06T07:08:53.000Z",
+          "reason": "Half of a surrogate pair: \ud83d.",
           "duration_ms": 10000,
           "cost_usd": 0.01,
           "tokens_used": {

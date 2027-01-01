@@ -18,6 +18,13 @@ A cost or a token count that was not reported is absent. It is never zero.
 
 Most text in a record comes from outside: work item titles, prompts, messages. Treat every string as untrusted, also in a valid record.
 
+### What the schemas do not check
+
+These checks are the reader's:
+
+- **IDs agree.** `run_id` is `{plan_id}-run-{run_suffix}`, the file is named `state-{run_suffix}.json`, and its folder is named `{plan_id}`. The state schema checks the form of each ID, not that they agree.
+- **The writer is known.** Any name passes. Count only `runner` as code, and treat every other name as self-reported.
+
 ### Change the state schema
 
 Change the types in `sdk/js/src/state/run-state.ts`, then run this in `sdk/js`, and commit the result:
@@ -35,6 +42,7 @@ Edit `schemas/plan.schema.json` and make the same change in `cli/schemas/plan.sc
 ## Versions
 
 - A state file names its version in `record_version`, a whole number, and what wrote it in `writer` (`name` and `version`). For a run that the runner created, `writer.name` is `runner` and `writer.version` is the version of the SDK that created the record.
+- `writer.name` is `session` when an agent session of a plugin run wrote to the record, and `writer.version` is then the plugin's version. What a session says about its steps is self-reported. A session that takes over a run of the runner changes `writer` and keeps `record_version`, so a version 1 record can name `session`. Such a record is self-reported as a whole, the steps that the runner ran included. It stays so when the runner resumes it. Sessions are not held to the schema, so what they add to a version 1 record can break it.
 - A minor change adds fields and keeps the number. All objects allow fields that the schema does not name, so ignore what you do not know.
 - A major change gives a field another meaning, and raises the number.
 - A state file without `record_version` is version 0: what FABER wrote before version 1, and what plugin runs write today. Without a `writer`, treat it as self-reported. A version 0 run stays version 0 when the runner resumes it.
@@ -48,12 +56,12 @@ Each folder is laid out as a runs folder (`.fractary/faber/runs/`), so a reader 
 
 | Folder | Holds |
 |---|---|
-| `version-1/` | The current shape: one plan with four runs. One completed after an approval, one failed after a retry, one waits for an approval, and one stopped while a step ran. The `-2` at the end of its name means it started in the same second as another |
-| `version-0/` | The same shape without `record_version` and `writer`: a failed and a completed CLI run, and a plugin run with its `sessions` and its `events/` folder. The failed run's `error` holds step output, as it did before version 1 |
+| `version-1/` | The current shape: one plan with five runs. One completed after an approval, one failed after a retry, one waits for an approval, and one stopped while a step ran: the `-2` at the end of its name means it started in the same second as another. The fifth, of 15:00, is a run that a session took over, so its writer is `session` |
+| `version-0/` | The same shape without `record_version` and `writer`: a failed and a completed CLI run, a plugin run with its `sessions` and its `events/` folder, and a plugin run that names its writer, `session`. The failed run's `error` holds step output, as it did before version 1 |
 | `phases-as-list/` | An older shape: `phases` and `steps` are lists, with `current_step`, `sessions` and `work_items` |
 | `plugin-state-schema/` | The shape of the state schema the plugin had before this folder existed |
-| `org-project-uuid/` | The older layout `{org}/{project}/{uuid}/` with the Event Gateway's `state.json`, `metadata.json` and `events/`. Events 5 to 8 are as agent sessions wrote them by hand: without `source`, two without `event_id`, and one of a type that is not in the list |
-| `hostile/` | A valid version 1 record whose text a careless reader would mishandle: markup, terminal escape sequences, orders to the reader, paths, ref names, hidden characters, very long strings, and keys such as `__proto__` |
+| `org-project-uuid/` | The older layout `{org}/{project}/{uuid}/` with the Event Gateway's `state.json`, `metadata.json` and `events/`. Events 5 to 8 are as agent sessions wrote them by hand: without `source`, two without `event_id`, and one of a type that is not in the list. `events.jsonl` is that folder as the gateway consolidates it |
+| `hostile/` | Version 1 records a careless reader would trust. One is valid, and its text is hard to handle: markup, terminal escape sequences, orders to the reader, paths, ref names, hidden characters, half of a surrogate pair, very long strings, and keys such as `__proto__` (`acme-widgets-13`). Also a record whose IDs are not in FABER's forms, which is not valid (`acme-widgets-14`), and a valid one whose `run_id` and `plan_id` name another run than its file and folder (`acme-widgets-15`) |
 | `unreadable/` | Two state files that are not JSON: one is cut off, one never was. A reader counts them and does not drop them silently |
 
 `fixtures/index.json` lists every file:
@@ -64,8 +72,9 @@ Each folder is laid out as a runs folder (`.fractary/faber/runs/`), so a reader 
 | `shape` | `current`, `phases-as-list`, `plugin-state-schema`, `org-project-uuid` or `unreadable` |
 | `record_version` | Version of the record the file belongs to: 1 or 0, or `null` when it cannot be read |
 | `schema` | The schema in `schemas/` to check the file against, or `null` when none describes it |
-| `valid` | Whether the file matches that schema, or `null` when there is none |
+| `valid` | Whether the file matches that schema, or `null` when there is none. An `events.jsonl` matches when every line does |
+| `invalid_lines` | Only for `events.jsonl`: the lines that do not match, counted from 1 |
 
-A version 0 state file never matches the state schema, which describes version 1. Version 0 plans and events can match theirs: neither names a version.
+A version 0 state file never matches the state schema, which describes version 1. Version 0 plans and events can match theirs: those schemas ask for no version.
 
 The CLI's tests check every file against this list, and check what the runner writes against the schemas.
