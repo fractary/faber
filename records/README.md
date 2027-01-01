@@ -51,7 +51,7 @@ The runner writes one line to `{run_suffix}/events.jsonl`, beside the state file
 | `reason` of a `step_retry` | `on_failure_retry`, `handler_asked_retry` |
 | `reason` of a `warning` | `config_not_readable`, `source_name_form`, `source_not_found`, `source_not_usable`, `local_source_not_ignored`, `local_source_in_detail`, `read_failed`, `write_failed`, `timeout` ([Detail](#detail)). `no_repository`, `run_id_form`, `summary_not_readable`, `ref_not_usable`, `git_failed`, `no_remote`, `push_refused`, `push_failed`, `push_timeout` ([Saves](#saves)) |
 | `reasons` | `require_approval_for`, `phase_require_approval`, `pause_before_release` |
-| `code` of a warning | `detail_not_ignored`, `detail_not_written`, `transcript_not_written`, `detail_not_archived`, `permissions_bypassed`, `events_not_written`, `fact_not_written`, `save_not_written`, `save_not_pushed` |
+| `code` of a warning | `detail_not_ignored`, `detail_not_written`, `transcript_not_written`, `detail_not_archived`, `permissions_bypassed`, `events_not_written`, `fact_not_written`, `save_not_written`, `save_not_pushed`, `save_setting_not_read` ([Saves](#saves)) |
 | `field` of a warning | The fact's name, as in [Facts](#facts): `model`, `plugins.commit`, `loaded.skills`, `user` and so on, or `detail_archive.attempts`. Never its value |
 | `error.code` of a step | `exit_code`, `reported_failure`, `pending_input`, `no_response_block`, `invalid_response_block`, `executor_error`, `step_failed` (the program that ran the step did not say how its result was decided) |
 | `error.code` of a phase or a run | `step_failed`, `steps_failed`, `budget_spent`, `unknown_permission_mode`, `other_runner`, `save_required`, `run_failed`. The state file has the two about saves in `error_code` |
@@ -174,7 +174,7 @@ A run's working tree can be removed, and its machine can be deleted. So the runn
 | Part | Form |
 |---|---|
 | Ref | `refs/faber/runs/{run_id}`, outside branches and tags. All worktrees of the repository share it. An ordinary clone or fetch does not bring it: `git fetch origin 'refs/faber/runs/*:refs/faber/runs/*'` does, and never replaces a save that was not pushed |
-| Tree | The summary files under the paths they have in the plan's folder: `plan.json`, `state-{run_suffix}.json`, `{run_suffix}/events.jsonl`. Nothing else: no `detail/`, and no file of another run. A plan or a log that is not in the folder is not in the save |
+| Tree | The summary files under the paths they have in the plan's folder: `plan.json`, `state-{run_suffix}.json`, `{run_suffix}/events.jsonl`. Nothing else: no `detail/`, and no file of another run. A plan or a log that was never in the folder is not in the save |
 | Parents | The save before it, then the head commit of the work. The first save has only the second, and a repository without a commit only the first. So a fetch of the ref brings the record and the work, also when no branch on the code host has that commit |
 | Author and committer | `FABER runner <runner@faber.invalid>`. The date is the state file's `updated_at`, in whole seconds |
 | Message | `run {run_id}, event {event_id}`: the highest event ID in the saved log, or 0 without one |
@@ -186,7 +186,9 @@ A save is made through git objects. It touches no branch, no index and no workin
 | Field | What it says |
 |---|---|
 | `work.commit` | The head commit of the repository that the steps work in. `null` when there is none |
-| `work.unsaved` | The number of paths with changes that no commit holds: changed, staged, deleted and new files that git does not ignore. **They are not in the save.** The run's own files are not counted, and those of other runs are. A renamed file counts as two. `null` when git did not say, or not within 10 seconds |
+| `work.unsaved` | The number of paths with changes that no commit holds: changed, staged, deleted and new files that git does not ignore. **They are not in the save.** The run's own files are not counted, and those of other runs are. A renamed file counts as two. `null` when git did not say, or not within 10 seconds, and when the worktree is gone |
+
+A step can remove the worktree that the run works in, for example after a merge. The saves go on: they are written to the repository itself, with the last head commit that the runner saw. The state file and the whole log are then written again where the folder was.
 
 **When a run is saved.** At a stop, the state of the stop is saved first, then the detail is archived, then the run is saved and pushed. So the last save of a run that stopped holds the stop's state and its `checkpoint` line. A warning about that last save comes after it, and is only in the log on the machine. With `required` there is one more save, before the first step of each start or resume.
 
@@ -196,7 +198,11 @@ A save is made through git objects. It touches no branch, no index and no workin
 |---|---|
 | None, or `local` | Writes the ref and pushes nothing. With none, the command says so at the start of every run |
 | `push` | Pushes the ref after each save, to the remote `origin`. When that fails the run goes on, and the next save point pushes everything |
-| `required` | The same, and starts no step, no retry and no `on_failure` handler until the last save is on the code host. It tries a push once more, and then stops the run: `status` is `failed` and `error_code` is `save_required`. In a resume the run goes on |
+| `required` | The same, and starts no step, no retry and no `on_failure` handler until the last save is on the code host. It tries a push once more, unless the code host did not answer in time, and then stops the run: `status` is `failed` and `error_code` is `save_required`. A retry that did not start is not counted and has no `step_retry`. In a resume the run goes on |
+
+The config is that of the plan's own root, or of the main checkout when a linked worktree has none. When it is there and cannot be read, the run goes on as with `local`, and the log has a `warning` with the code `save_setting_not_read`.
+
+**How long it takes.** One push may take 120 seconds, and that includes the question to the remote after a push that failed. With a code host that never answers, each save point takes that long. So a run can take up to 4 minutes to stop after its last step: 2 for the step's save and 2 for the stop's. With `required` it can be 6 minutes when the pushes fail slowly and do not time out, because one is tried again. The question to the remote when a run starts may take 30 seconds. Each other call to git may take 10 seconds. The archive of detail has its own limit.
 
 **When a save is missing.** The log has a `warning` with the code `save_not_written`, or `save_not_pushed` when the ref is only on this machine. There is one for as long as the same thing is wrong, and another one when it is wrong again after a save that succeeded. So a log that ends without one more does not say that the code host has the last save.
 
@@ -208,11 +214,25 @@ A save is made through git objects. It touches no branch, no index and no workin
 | `ref_not_usable` | `save_not_written` | The run's ref stands for another ref, such as a branch, or names no commit |
 | `git_failed` | `save_not_written` | Git did not write an object or the ref |
 | `no_remote` | `save_not_pushed` | The repository has no remote `origin` |
-| `push_refused` | `save_not_pushed` | The code host answered and did not take the ref, for example by a rule |
-| `push_failed` | `save_not_pushed` | There was no answer about the ref: no connection, no sign-in, or a `pre-push` hook that stopped it |
-| `push_timeout` | `save_not_pushed` | The push took longer than it may, 120 seconds |
+| `push_refused` | `save_not_pushed` | The code host answers, and does not have the save: it did not take it, for example by a rule, or a `pre-push` hook of the project stopped the push |
+| `push_failed` | `save_not_pushed` | The code host did not say what it has: no connection, or no sign-in. Nothing asks a person for a password, so the sign-in must be one that git has: a credential helper or an SSH key |
+| `push_timeout` | `save_not_pushed` | The code host did not answer in time |
 
-**One runner at a time.** The runner reads the run's ref when it starts, and the ref then moves only from the save that this runner knows. A push is never forced. When the ref in the repository has moved, or the code host refuses a push because its ref is not behind this one, another runner has continued the run. This runner then stops, in every setting, and writes no more saves. Its state file says `failed` with the `error_code` `other_runner`, also when the run had just completed or waits for an approval: then `workflow_error` and another `checkpoint` come after the lines of that stop. The saves of the other runner stay as they are, and they are the record to trust. Two runners in one working tree also share its files, so there the state file is of the one that wrote last.
+**One runner at a time.** Before a run starts or is resumed, and before its record is changed, the runner checks that no other has it. When one has, the command exits with code 1 and one sentence, no step runs, and the state file and the log stay as they were:
+
+| The start is refused when | What to do |
+|---|---|
+| The run's liveness file names a process that is alive on this machine | Wait for that runner. When the process is another program that got the same ID, delete the file |
+| The state file changed while the command started | Look at the run, and resume it if it is not complete |
+| The state file has the `error_code` `other_runner` | Resume the run where it ran last. This copy stays refused |
+| The run's ref is here, and the event log in its newest save is not, byte for byte, the beginning of the log on disk | The same: this copy is older than the save, or another one |
+| With `push` or `required`: the remote has a save that is not among those of the ref here. It is asked each time | The same, or fetch the run's ref as above. Then the check before this one says whether the copy is one to go on from |
+
+With `push`, a remote that cannot be asked is a warning, `save_not_pushed`, and the run starts. With `required` the run stops with `save_required`.
+
+Another runner can still continue the run in another clone after that. The ref moves only from the save that this runner knows, and a push is never forced. When the ref in the repository has moved, or the remote has a save that this one does not continue, this runner stops, in every setting, and writes no more saves. Its state file says `failed` with the `error_code` `other_runner`, also when the run had just completed or waits for an approval. **Such a log can hold `workflow_complete` and then `workflow_error`, each with a `checkpoint` after it: the last end line counts.** The saves of the other runner stay as they are, and they are the record to trust.
+
+A clone whose runner was stopped like this has saves of its own on the run's ref, which the other's do not continue. So the fetch above is refused there, because it does not replace them, and the copy of the record stays refused. Restoring such a clone from the code host is not built yet. Until then, go on where the run ran last.
 
 **Liveness.** While it works, the runner keeps a small file in the repository's common git directory (`git rev-parse --git-common-dir`), where no commit step can stage it and every worktree finds it. It is not part of the record and is in no save.
 
@@ -221,7 +241,8 @@ A save is made through git objects. It touches no branch, no index and no workin
 {"host":"build-1","pid":4711,"updated_at":"2030-03-07T10:00:04.000Z"}
 ```
 
-- `host` is the machine's host name, `pid` the runner's process ID there, and `updated_at` the time of the last write, in UTC. The runner replaces the file as a whole when it starts, at every save point and every 30 seconds.
+- `host` is the machine's host name, `pid` the runner's process ID there, and `updated_at` the time of the last write, in UTC. The runner makes the file when it starts, and replaces it as a whole at every save point and every 30 seconds.
+- It also keeps a second runner on this machine from starting the run, in every worktree of the repository. The file of a process that is gone, of another host, or one that cannot be read is taken over.
 - It is removed when the runner stops. A file that stays is of a runner that was killed: a run whose state says `in_progress` is interrupted when there is no file, or when the process it names, on this host, is gone.
 - It can be missing although the runner works: when it could not be written, outside a repository, or when the run is not saved. A process ID can be used again by another program, so look at `updated_at` too.
 
