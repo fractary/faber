@@ -313,9 +313,10 @@ describe('the record of a run', () => {
     await execute(planPath);
     const { run_id: runId } = readValidState(stateFile(planPath));
     const log = path.join(path.dirname(planPath), runId.split('-run-')[1], 'events.jsonl');
+    // A line after the last save: one that the save has must be there as a whole
     const whole = fs.readFileSync(log, 'utf-8');
-    const count = whole.trimEnd().split('\n').length;
-    fs.writeFileSync(log, whole.slice(0, -40));
+    const count = whole.trimEnd().split('\n').length + 1;
+    fs.writeFileSync(log, whole + whole.slice(0, 40));
 
     fs.writeFileSync(path.join(root, 'fixed'), '');
     await execute(planPath, '--resume', runId);

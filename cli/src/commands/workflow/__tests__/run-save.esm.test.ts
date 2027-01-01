@@ -6,7 +6,7 @@
  * The steps are shell commands. The remote is a bare repository in a local folder.
  */
 
-import { execFileSync, spawnSync } from 'child_process';
+import { execFileSync, spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -202,6 +202,71 @@ describe('the saves of workflow-execute', () => {
     expect(printed).toContain('Another runner continued this run');
     expect(printed).not.toContain('To resume');
   });
+
+  it('of a config that cannot be read stay on the machine, and the command and the log say so', async () => {
+    const planPath = await writePlan();
+    fs.writeFileSync(path.join(root, '.fractary', 'config.yaml'), 'faber:\n  runs:\n    save: required\n  x: [\n');
+    await execute(planPath);
+    expect(notices()).toEqual([expect.stringContaining('The setting faber.runs.save could not be read')]);
+    const { state, events } = record(planPath);
+    expect(state.status).toBe('completed');
+    expect(events.filter((event) => event.metadata?.code === 'save_setting_not_read').map((event) => event.metadata)).toEqual([{ code: 'save_setting_not_read' }]);
+    expect(refs(remote)).toEqual([]);
+
+    jest.mocked(console.log).mockClear();
+    fs.rmSync(path.dirname(planPath), { recursive: true });
+    await execute(await writePlan(), '--json');
+    expect(JSON.parse(lines('log').join('\n'))).toMatchObject({ status: 'success' });
+    expect(lines('error')).toEqual([expect.stringContaining('faber.runs.save could not be read')]);
+  });
+
+  it('of a runner that works on the run keep a second one from starting, which says one sentence', async () => {
+    const planPath = await writePlan('!true', '!test -e fixed');
+    await execute(planPath);
+    const before = record(planPath);
+    const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    try {
+      const folder = path.join(root, '.git', 'faber', 'runs');
+      fs.writeFileSync(path.join(folder, `${before.state.run_id}.alive`), JSON.stringify({ host: os.hostname(), pid: other.pid }));
+      jest.mocked(console.error).mockClear();
+      await execute(planPath, '--resume', before.state.run_id);
+      expect(process.exit).toHaveBeenLastCalledWith(1);
+      expect(lines('error')).toEqual([expect.stringContaining(`was not started, and its record here is unchanged: another runner on this machine works on it, process ${other.pid}`)]);
+      expect(record(planPath)).toEqual(before);
+    } finally {
+      const gone = new Promise((resolve) => other.once('exit', resolve));
+      other.kill('SIGKILL');
+      await gone;
+    }
+  });
+
+  it.each(['SIGINT', 'SIGTERM', 'SIGHUP'] as const)('do not go on with a push when the runner ends by %s', async (signal) => {
+    const planPath = await writePlan();
+    const pids = path.join(dir, 'pids');
+    git('config', 'remote.origin.receivepack', `echo $$ >> '${pids}'; exec sleep 60 #`);
+    const planDir = path.dirname(planPath);
+    const sdk = pathToFileURL(path.join(REPO_ROOT, 'sdk', 'js', 'dist', 'index.js')).href;
+    const script = `
+      import { ExecutorRegistry, RunStateStore, WorkflowExecutor } from ${JSON.stringify(sdk)};
+      const off = { enabled: false, steps: [] };
+      const phases = { frame: off, architect: off, build: { enabled: true, steps: [{ id: 'compile', name: 'Compile', prompt: '!true' }] }, evaluate: off, release: off };
+      const runState = RunStateStore.create(${JSON.stringify(planDir)}, { planId: ${JSON.stringify(path.basename(planDir))}, phases });
+      await new WorkflowExecutor(ExecutorRegistry.createDefault()).execute({ phases }, { workId: '7', workingDirectory: ${JSON.stringify(root)}, runState, save: 'push' });`;
+    const runner = spawn(process.execPath, ['--input-type=module', '-e', script], { cwd: root, stdio: 'ignore' });
+    const ended = new Promise((resolve) => runner.once('exit', (_code, by) => resolve(by)));
+    const until = async (done: () => boolean) => {
+      for (let i = 0; i < 200 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(done()).toBe(true);
+    };
+    await until(() => fs.existsSync(pids) && fs.readFileSync(pids, 'utf-8').endsWith('\n'));
+    runner.kill(signal);
+    expect(await ended).toBe(signal);
+    const pid = Number(fs.readFileSync(pids, 'utf-8'));
+    await until(() => {
+      const { status, stdout } = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf-8' });
+      return status !== 0 || stdout.trim().startsWith('Z');
+    });
+  }, 30_000);
 
   it('are missing outside a git repository, with one warning', async () => {
     const planPath = await writePlan();
