@@ -43,6 +43,7 @@ import type {
   WorkflowAutonomyConfig,
 } from '../workflow/resolver.js';
 import type { RunStateStore, RunStatus } from '../state/run-state.js';
+import type { RunApprovalReason, RunErrorCode, RunWarningCode } from '../state/run-events.js';
 import { RunDetail } from '../state/run-detail.js';
 
 // ============================================================================
@@ -115,8 +116,8 @@ export interface WorkflowExecuteOptions {
   maxCostUsd?: number;
 
   /**
-   * Persistent run state. When set, progress is saved after every step
-   * transition, and steps already completed in this run are skipped, so an
+   * Persistent run state. When set, progress is saved and written to the run's
+   * event log after every step transition, and steps already completed in this run are skipped, so an
    * interrupted or failed run can be resumed.
    */
   runState?: RunStateStore;
@@ -138,9 +139,17 @@ export interface WorkflowExecuteOptions {
   onFailureHandler?: (phase: string, step: WorkflowStep, handler: string, result: ExecutorResult) => void;
   /**
    * Callback for a warning: about how the run is configured, given before any
-   * step runs, or that the run's local detail is not saved
+   * step runs, or that the run's local detail or event log is not saved
    */
   onWarning?: (message: string) => void;
+}
+
+/** A reason a step needs a person's approval */
+interface ApprovalGate {
+  /** For the event log */
+  code: RunApprovalReason;
+  /** For a person, and for the state file */
+  text: string;
 }
 
 /** What happens after a step fails */
@@ -214,7 +223,7 @@ export interface WorkflowExecuteResult {
   cost_usd?: number;
   /** The step the run stopped before, when its status is `awaiting_approval` */
   awaiting_approval?: ApprovalRequired;
-  /** Warnings, such as about steps that bypass permission checks or local detail that is not saved */
+  /** Warnings, such as about steps that bypass permission checks, or local detail or an event log that is not saved */
   warnings?: string[];
 }
 
@@ -266,6 +275,7 @@ export class WorkflowExecutor {
     let totalSteps = 0;
     let workflowFailed = false;
     let workflowError: string | undefined;
+    let workflowErrorCode: RunErrorCode | undefined;
     let globalStepIndex = 0;
     let stepsAlreadyCompleted = 0;
     let awaitingApproval: ApprovalRequired | undefined;
@@ -275,7 +285,6 @@ export class WorkflowExecutor {
     const runState = options.runState;
     const runId = options.runId ?? runState?.runId;
     const statePath = options.statePath ?? runState?.statePath;
-    runState?.begin();
 
     // Build CLI overrides for runtime config resolution
     const plugins = options.plugins && options.plugins.length > 0 ? options.plugins : undefined;
@@ -292,22 +301,31 @@ export class WorkflowExecutor {
     // Permission modes: an unknown mode stops the run before any step runs,
     // and steps that bypass permission checks are reported once
     const warnings: string[] = [];
-    const warn = (message: string): void => {
+    const report = (message: string): void => {
       warnings.push(message);
       options.onWarning?.(message);
     };
+    const warn = (message: string, code: RunWarningCode, steps?: number): void => {
+      report(message);
+      runState?.recordWarning(code, steps);
+    };
+    // The log writes its own warning about this, once it can be written again
+    runState?.onEventWriteFailure(() =>
+      report("The run's event log (events.jsonl) could not be written, so events are missing from it"));
+    runState?.begin();
     // Output and error text go to the run's local detail, never to its committed state file
     const detail = runState && new RunDetail(runState, {
       workingDirectory: options.workingDirectory || process.cwd(),
       onWarning: warn,
     });
+    let bypass: string[];
     try {
-      const bypassWarning = this.checkPermissionModes(workflow, options, cliOverrides);
-      if (bypassWarning) warn(bypassWarning);
+      bypass = this.checkPermissionModes(workflow, options, cliOverrides);
     } catch (error) {
-      runState?.finish(error instanceof Error ? error.message : String(error));
+      runState?.finish(error instanceof Error ? error.message : String(error), 'unknown_permission_mode');
       throw error;
     }
+    if (bypass.length > 0) warn(bypassWarning(bypass), 'permissions_bypassed', bypass.length);
 
     // Count total steps
     for (const phaseName of PHASE_ORDER) {
@@ -380,12 +398,12 @@ export class WorkflowExecutor {
         // Approval gate: a gated step runs only when a person approved it for
         // this invocation. Nothing else (autonomy level, unattended runs)
         // counts as approval.
-        const gateReasons = this.approvalReasons(step, phaseName, phase, workflow.autonomy, phaseEntered);
-        if (gateReasons.length > 0) {
+        const gates = this.approvalGates(step, phaseName, phase, workflow.autonomy, phaseEntered);
+        if (gates.length > 0) {
           if (!approvedSteps.has(step.id)) {
-            const reason = gateReasons.join('; ');
+            const reason = gates.map((gate) => gate.text).join('; ');
             awaitingApproval = { phase: phaseName, step_id: step.id, reason };
-            runState?.awaitApproval(phaseName, step.id, reason);
+            runState?.awaitApproval(phaseName, step.id, reason, gates.map((gate) => gate.code));
             options.onApprovalRequired?.(phaseName, step, reason);
             break;
           }
@@ -397,6 +415,7 @@ export class WorkflowExecutor {
         const budgetBeforeStep = budgetLeft();
         if (budgetBeforeStep !== undefined && budgetBeforeStep <= 0) {
           phaseFailed = true;
+          workflowErrorCode = 'budget_spent';
           workflowError =
             `Run stopped before ${phaseName}:${step.id}: its sessions have cost ` +
             `$${spentUsd.toFixed(2)} of its $${(maxCost ?? 0).toFixed(2)} budget`;
@@ -460,13 +479,19 @@ export class WorkflowExecutor {
           runState?.startStep(phaseName, step.id);
           const attemptConfig = withinBudget(runtimeConfig, left);
           context.runtimeConfig = attemptConfig;
+          const attemptStartTime = Date.now();
           try {
             result = await this.dispatchStep(step, phaseName, workflow, attemptConfig, context);
           } catch (error) {
             detail?.writeStepFile(phaseName, step.id, 'error.txt', error instanceof Error ? error.message : String(error));
-            runState?.finishStep(phaseName, step.id, { result: 'failure', error: EXECUTOR_THREW });
+            runState?.finishStep(phaseName, step.id, {
+              result: 'failure',
+              error: EXECUTOR_THREW,
+              duration_ms: Date.now() - attemptStartTime,
+              decided_by: 'executor_error',
+            });
             runState?.finishPhase(phaseName);
-            runState?.finish(`Step ${phaseName}:${step.id} failed: ${EXECUTOR_THREW}`);
+            runState?.finish(`Step ${phaseName}:${step.id} failed: ${EXECUTOR_THREW}`, 'step_failed');
             throw error;
           }
           // The step's own FABER response block decides its status
@@ -480,6 +505,8 @@ export class WorkflowExecutor {
             duration_ms: result.metadata.duration_ms,
             cost_usd: result.metadata.cost_usd,
             tokens_used: result.metadata.tokens_used,
+            decided_by: result.decided_by,
+            exit_code: result.metadata.exit_code,
           });
           options.onStepComplete?.(phaseName, step, result);
 
@@ -528,6 +555,7 @@ export class WorkflowExecutor {
 
         if (result.status === 'failure' && failure?.action === 'stop') {
           phaseFailed = true;
+          workflowErrorCode = 'step_failed';
           workflowError =
             `Step ${phaseName}:${step.id} failed` +
             (attempt > 1 ? ` after ${attempt} attempts` : '') +
@@ -585,7 +613,7 @@ export class WorkflowExecutor {
       };
     }
 
-    const runStatus = runState?.finish(workflowFailed ? workflowError : undefined);
+    const runStatus = runState?.finish(workflowFailed ? workflowError : undefined, workflowErrorCode);
 
     return {
       status: workflowFailed ? 'failed' : 'completed',
@@ -703,7 +731,7 @@ export class WorkflowExecutor {
 
   /**
    * Check the permission mode of every agent step this execution will run.
-   * @returns A warning naming the steps that use `bypassPermissions`, if any
+   * @returns The steps that use `bypassPermissions`, as `{phase}:{step_id}`
    * @throws Error if a step's permission mode is not a known mode
    */
   private checkPermissionModes(
@@ -714,7 +742,7 @@ export class WorkflowExecutor {
     },
     options: WorkflowExecuteOptions,
     cliOverrides: Partial<StepRuntimeConfig> | undefined,
-  ): string | undefined {
+  ): string[] {
     const bypass: string[] = [];
     for (const phaseName of PHASE_ORDER) {
       const phase = workflow.phases[phaseName];
@@ -736,12 +764,7 @@ export class WorkflowExecutor {
         if (mode === 'bypassPermissions' && isAgentSession) bypass.push(`${phaseName}:${step.id}`);
       }
     }
-    if (bypass.length === 0) return undefined;
-    return (
-      `${bypass.length} step(s) run with permission_mode bypassPermissions and no sandbox: ` +
-      'every tool runs without a permission check, so these steps can change files outside the ' +
-      `workspace and reach any network host. Steps: ${bypass.join(', ')}`
-    );
+    return bypass;
   }
 
   /**
@@ -750,24 +773,24 @@ export class WorkflowExecutor {
    * - it is the first step of a phase with `require_approval`
    * - it is the first release step and `autonomy.pause_before_release` is set
    */
-  private approvalReasons(
+  private approvalGates(
     step: WorkflowStep,
     phaseName: string,
     phase: ResolvedPhase,
     autonomy: WorkflowAutonomyConfig | undefined,
     phaseEntered: boolean,
-  ): string[] {
-    const reasons: string[] = [];
+  ): ApprovalGate[] {
+    const gates: ApprovalGate[] = [];
     if (autonomy?.require_approval_for?.includes(step.id)) {
-      reasons.push(`${step.id} is listed in autonomy.require_approval_for`);
+      gates.push({ code: 'require_approval_for', text: `${step.id} is listed in autonomy.require_approval_for` });
     }
     if (!phaseEntered && phase.require_approval) {
-      reasons.push(`the ${phaseName} phase requires approval`);
+      gates.push({ code: 'phase_require_approval', text: `the ${phaseName} phase requires approval` });
     }
     if (!phaseEntered && phaseName === 'release' && autonomy?.pause_before_release) {
-      reasons.push('the workflow pauses before release (autonomy.pause_before_release)');
+      gates.push({ code: 'pause_before_release', text: 'the workflow pauses before release (autonomy.pause_before_release)' });
     }
-    return reasons;
+    return gates;
   }
 
   /**
@@ -956,6 +979,15 @@ export class WorkflowExecutor {
         'stop',
     };
   }
+}
+
+/** The warning about steps that use `bypassPermissions` */
+function bypassWarning(steps: string[]): string {
+  return (
+    `${steps.length} step(s) run with permission_mode bypassPermissions and no sandbox: ` +
+    'every tool runs without a permission check, so these steps can change files outside the ' +
+    `workspace and reach any network host. Steps: ${steps.join(', ')}`
+  );
 }
 
 /** All a shell step printed: stdout, then stderr. Empty when it printed nothing. */

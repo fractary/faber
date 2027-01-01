@@ -48,7 +48,8 @@
         "approval_request",
         "approval_granted",
         "approval_denied",
-        "hook_execute"
+        "hook_execute",
+        "warning"
       ]
     },
     "timestamp": {

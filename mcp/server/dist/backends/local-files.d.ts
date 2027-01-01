@@ -77,6 +77,10 @@ export declare class LocalFilesBackend {
         limit?: number;
     }): Promise<ListRunsResult>;
     /**
+     * Whether a log has a line that the runner's code wrote (`source: "runner"`)
+     */
+    private holdsRunnerLines;
+    /**
      * Consolidate events to JSONL format using streaming
      * Avoids loading all events into memory
      */

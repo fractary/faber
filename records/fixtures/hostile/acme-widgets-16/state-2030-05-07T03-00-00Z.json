@@ -1,0 +1,38 @@
+{
+  "record_version": 1,
+  "writer": {
+    "name": "runner",
+    "version": "2.5.6"
+  },
+  "run_id": "acme-widgets-16-run-2030-05-07T03-00-00Z",
+  "plan_id": "acme-widgets-16",
+  "work_id": "16",
+  "workflow_id": "widgets-default",
+  "status": "failed",
+  "current_phase": "evaluate",
+  "current_step_id": "evaluate:test",
+  "phases": {
+    "evaluate": {
+      "status": "failed",
+      "steps": {
+        "test": {
+          "status": "failed",
+          "started_at": "2030-05-07T03:00:02.000Z",
+          "attempts": 1,
+          "result": "failure",
+          "completed_at": "2030-05-07T03:00:08.000Z",
+          "duration_ms": 6000,
+          "error": "Command exited with code 1"
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-05-07T03:00:01.000Z",
+      "error": "Command exited with code 1"
+    }
+  },
+  "steps_completed": [],
+  "artifacts": {},
+  "started_at": "2030-05-07T03:00:00.000Z",
+  "updated_at": "2030-05-07T03:00:10.000Z",
+  "error": "Step evaluate:test failed: Command exited with code 1"
+}

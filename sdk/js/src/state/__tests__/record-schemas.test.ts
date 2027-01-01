@@ -148,6 +148,19 @@ describe('the event schema', () => {
     expect(plugin.filter((value) => value !== null)).toEqual(expected);
   });
 
+  it('holds a runner line to the run ID of the state schema', () => {
+    const { if: runner, then: rules } = readJson('records/schemas/event.schema.json');
+    expect(runner.properties.source.const).toBe('runner');
+    expect(rules.properties.run_id.pattern).toBe(readJson('records/schemas/state.schema.json').properties.run_id.pattern);
+  });
+
+  it('lists every type of event the runner writes', () => {
+    const union = /export type RunEventType =([^;]*);/.exec(read('sdk/js/src/state/run-events.ts'))?.[1] ?? '';
+    const types = [...union.matchAll(/'([^']+)'/g)].map((match) => match[1]);
+    expect(types).toContain('warning');
+    expect(readJson('records/schemas/event.schema.json').properties.type.enum).toEqual(expect.arrayContaining(types));
+  });
+
   /** The body of an interface that the gateway's types.ts declares */
   function gatewayInterface(name: string): string {
     const body = new RegExp(`export interface ${name} \\{([^}]*)\\}`).exec(read('mcp/server/src/types.ts'))?.[1];

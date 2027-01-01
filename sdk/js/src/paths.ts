@@ -6,9 +6,11 @@
  * .fractary/faber/runs/{run_id}/
  *
  * Plan-scoped runs (created by `workflow-execute` and the workflow-run skill)
- * share their plan's directory, one state file per run:
+ * share their plan's directory, one state file and one event log per run (the
+ * skill keeps its events in {run_suffix}/events/ instead):
  * .fractary/faber/runs/{plan_id}/plan.json
  * .fractary/faber/runs/{plan_id}/state-{run_suffix}.json
+ * .fractary/faber/runs/{plan_id}/{run_suffix}/events.jsonl
  * Their run IDs have the form `{plan_id}-run-{run_suffix}`.
  *
  * These paths are committable (not gitignored) to enable:

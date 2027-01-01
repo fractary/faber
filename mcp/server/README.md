@@ -239,6 +239,8 @@ Emit a workflow event to a FABER run.
 | `error` | object | No | Error details if status is "failed" |
 | `agent_id` | string | No | Agent that emitted the event |
 
+The tool returns an error for an event with `source: "runner"`: that value is only for events that the code of `workflow-execute` writes.
+
 **Example:**
 ```json
 {
@@ -290,7 +292,7 @@ Query and list workflow runs.
 
 #### fractary_faber_events_consolidate
 
-Export events to JSONL format.
+Export events to JSONL format. A run that `workflow-execute` started has an `events.jsonl` of its own, which the runner wrote (`source: "runner"`). The tool returns an error for such a run and leaves the file as it is.
 
 **Parameters:**
 | Name | Type | Required | Description |
@@ -355,6 +357,7 @@ The following event types are supported:
 - `validation_failed` - Input validation failed
 - `timeout` - Operation timed out
 - `retry` - Operation being retried
+- `warning` - Something a person should know about, which did not stop the run
 
 ## Data Structure
 

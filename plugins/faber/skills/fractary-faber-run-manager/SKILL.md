@@ -133,7 +133,7 @@ Emit a workflow event to the run's event log.
 - Step: `step_start`, `step_complete`, `step_error`, `step_retry`
 - Artifacts: `artifact_create`, `artifact_modify`
 - Git: `commit_create`, `branch_create`, `pr_create`, `pr_merge`
-- Other: `checkpoint`, `skill_invoke`, `decision_point`, `retry_loop_enter`, `retry_loop_exit`
+- Other: `checkpoint`, `skill_invoke`, `decision_point`, `retry_loop_enter`, `retry_loop_exit`, `warning`
 
 **Returns:**
 ```json
@@ -319,6 +319,8 @@ Consolidate event files to JSONL for archival.
 **Parameters:**
 - `run_id` (required): Run to consolidate
 - `output` (optional): Output path (default: events.jsonl in run dir)
+
+A run that `workflow-execute` started has its own `events.jsonl`, written by code with `source: "runner"`. Never replace that file. The gateway's consolidation tool refuses to.
 
 **Returns:**
 ```json

@@ -8,6 +8,7 @@
  */
 
 import type { StepResponse, StepResponseReason } from './step-response.js';
+import type { RunStepDecidedBy } from '../state/run-events.js';
 
 // ============================================================================
 // Step Executor Configuration
@@ -168,6 +169,9 @@ export interface ExecutorResult {
 
   /** Why the status did not come from a valid response block */
   reason?: StepResponseReason;
+
+  /** How the status was decided. `applyStepResponse` sets it */
+  decided_by?: RunStepDecidedBy;
 
   /** Problems found when checking the response block against the FABER response schema */
   response_issues?: string[];

@@ -22,6 +22,7 @@ import {
   runEvalSuite,
   toExecutorWorkflow,
   type Executor,
+  type RunEvent,
   type RunState,
 } from '@fractary/faber';
 import { AnthropicClient } from '../../../lib/anthropic-client.js';
@@ -35,6 +36,7 @@ const SDK_VERSION: string = readJson(path.join(REPO_ROOT, 'sdk', 'js', 'package.
 const ajv = new Ajv({ strict: true, allowUnionTypes: true, validateFormats: false });
 const validatePlan = ajv.compile(readJson(path.join(REPO_ROOT, 'records', 'schemas', 'plan.schema.json')));
 const validateState = ajv.compile(readJson(path.join(REPO_ROOT, 'records', 'schemas', 'state.schema.json')));
+const validateEvent = ajv.compile(readJson(path.join(REPO_ROOT, 'records', 'schemas', 'event.schema.json')));
 
 /** Read a plan and check that it matches the schema */
 function readValidPlan(file: string) {
@@ -52,6 +54,28 @@ function readValidState(file: string): RunState {
   expect(state).toMatchObject({ record_version: 1, writer: { name: 'runner', version: SDK_VERSION } });
   return state;
 }
+
+/** Read an event log and check every line: it matches the schema, the runner wrote it, and the IDs count from 1 */
+function readValidLog(file: string, runId: string): RunEvent[] {
+  const text = fs.readFileSync(file, 'utf-8');
+  expect(text.endsWith('\n')).toBe(true);
+  const events: RunEvent[] = text.trimEnd().split('\n').map((line) => JSON.parse(line));
+  for (const event of events) {
+    validateEvent(event);
+    expect({ event, errors: validateEvent.errors ?? null }).toEqual({ event, errors: null });
+    expect(event).toMatchObject({ run_id: runId, source: 'runner' });
+  }
+  expect(events.map((event) => event.event_id)).toEqual(events.map((_event, i) => i + 1));
+  return events;
+}
+
+/** Each event as `type phase:step status`, without what it does not have */
+const transitions = (events: RunEvent[]): string[] =>
+  events.map((event) => [event.type, [event.phase, event.step].filter(Boolean).join(':'), event.status].filter(Boolean).join(' '));
+
+/** The lines of phases that have no steps, such as those a workflow does not name */
+const emptyPhases = (...names: string[]): string[] =>
+  names.flatMap((name) => [`phase_start ${name} started`, `phase_complete ${name} completed`]);
 
 describe('the record of a run', () => {
   const originalCwd = process.cwd();
@@ -105,6 +129,12 @@ describe('the record of a run', () => {
     return path.join(path.dirname(planPath), files[0]);
   }
 
+  /** The event log of the plan's one run, checked */
+  function eventLog(planPath: string): RunEvent[] {
+    const { run_id: runId } = readJson(stateFile(planPath));
+    return readValidLog(path.join(path.dirname(planPath), runId.split('-run-')[1], 'events.jsonl'), runId);
+  }
+
   it('matches the schemas while the run goes on and when it completes', async () => {
     const planPath = await writePlan({
       id: 'completes',
@@ -127,6 +157,39 @@ describe('the record of a run', () => {
     expect(state.phases.architect.status).toBe('skipped');
     // A shell step reports no cost: it is absent, not zero
     expect(state).not.toHaveProperty('cost_usd');
+
+    const events = eventLog(planPath);
+    expect(transitions(events)).toEqual([
+      'workflow_start started',
+      'step_complete architect:design skipped',
+      'phase_skip architect skipped',
+      ...emptyPhases('frame'),
+      'phase_start build started',
+      'step_start build:compile started',
+      'step_complete build:compile completed',
+      'step_start build:look started',
+      'step_complete build:look completed',
+      'phase_complete build completed',
+      ...emptyPhases('evaluate', 'release'),
+      'workflow_complete completed',
+    ]);
+    expect(events[0].metadata).toEqual({
+      record_version: 1, writer: { name: 'runner', version: SDK_VERSION }, workflow_id: 'completes',
+    });
+    expect(events[6]).toMatchObject({ metadata: { attempt: 1 }, timestamp: state.phases.build.steps.compile.started_at });
+    expect(events[7]).toEqual({
+      event_id: 8,
+      type: 'step_complete',
+      timestamp: state.phases.build.steps.compile.completed_at,
+      run_id: state.run_id,
+      phase: 'build',
+      step: 'compile',
+      status: 'completed',
+      source: 'runner',
+      duration_ms: state.phases.build.steps.compile.duration_ms,
+      metadata: { attempt: 1, result: 'success', decided_by: 'exit_code', exit_code: 0 },
+    });
+    expect(events.at(-1)?.metadata).toEqual({ run_status: 'completed', steps_completed: 2, failure_recoveries: 0 });
   });
 
   it('matches the schema when a step fails after a retry', async () => {
@@ -147,6 +210,113 @@ describe('the record of a run', () => {
     expect(state.phases.build.steps.compile).toMatchObject({ status: 'failed', attempts: 2, error: 'Command exited with code 3' });
     expect(state.failure_recoveries?.map((recovery) => recovery.action)).toEqual(['retry', 'stop']);
     expect(exit.mock.calls).toEqual([[1]]);
+
+    const events = eventLog(planPath);
+    expect(transitions(events)).toEqual([
+      'workflow_start started',
+      ...emptyPhases('frame', 'architect'),
+      'phase_start build started',
+      'step_start build:compile started',
+      'step_error build:compile failed',
+      'step_retry build:compile',
+      'step_start build:compile started',
+      'step_error build:compile failed',
+      'phase_error build failed',
+      'workflow_error failed',
+    ]);
+    expect(events[7]).toMatchObject({
+      metadata: { attempt: 1, result: 'failure', decided_by: 'exit_code', exit_code: 3 },
+      error: { code: 'exit_code', message: 'The command exited with code 3' },
+    });
+    expect(events[8].metadata).toEqual({ attempt: 2, reason: 'on_failure_retry' });
+    expect(events[10].metadata).toMatchObject({ attempt: 2 });
+    expect(events[12].metadata).toEqual({ run_status: 'failed', steps_completed: 0, failure_recoveries: 2 });
+  });
+
+  it('has an event for a warning, and no output in any event', async () => {
+    const planPath = await writePlan({
+      id: 'warns',
+      phases: { build: { enabled: true, steps: [{ id: 'compile', name: 'Compile', prompt: '!echo purple-walrus; echo purple-walrus >&2; exit 3' }] } },
+    });
+    // Outside a repository, git confirms no ignore rule, so the output is not saved
+    fs.rmSync(path.join(root, '.git'), { recursive: true });
+    await execute(planPath);
+
+    const events = eventLog(planPath);
+    expect(events.filter((event) => event.type === 'warning').map((event) => event.metadata)).toEqual([{ code: 'detail_not_ignored' }]);
+    expect(transitions(events).slice(-5)).toEqual([
+      'step_start build:compile started', 'warning', 'step_error build:compile failed', 'phase_error build failed', 'workflow_error failed',
+    ]);
+    expect(JSON.stringify(events)).not.toContain('purple-walrus');
+    expect(JSON.stringify(events)).not.toContain(root);
+  });
+
+  it('continues the event log of a run that is resumed after a failure', async () => {
+    const planPath = await writePlan({
+      id: 'resumes',
+      phases: {
+        frame: { enabled: true, steps: [{ id: 'fetch', name: 'Fetch', prompt: '!true' }] },
+        build: { enabled: true, steps: [{ id: 'compile', name: 'Compile', prompt: '!test -e fixed' }] },
+      },
+    });
+    await execute(planPath);
+    const failed = eventLog(planPath);
+    expect(transitions(failed)).toEqual([
+      'workflow_start started',
+      'phase_start frame started',
+      'step_start frame:fetch started',
+      'step_complete frame:fetch completed',
+      'phase_complete frame completed',
+      ...emptyPhases('architect'),
+      'phase_start build started',
+      'step_start build:compile started',
+      'step_error build:compile failed',
+      'phase_error build failed',
+      'workflow_error failed',
+    ]);
+
+    fs.writeFileSync(path.join(root, 'fixed'), '');
+    const { run_id: runId } = readValidState(stateFile(planPath));
+    await execute(planPath, '--resume', runId);
+
+    // The IDs go on from the last one. The step that completed earlier gets no line
+    const events = eventLog(planPath);
+    expect(events.slice(0, failed.length)).toEqual(failed);
+    expect(transitions(events.slice(failed.length))).toEqual([
+      'workflow_resumed started',
+      'phase_start build started',
+      'step_start build:compile started',
+      'step_complete build:compile completed',
+      'phase_complete build completed',
+      ...emptyPhases('evaluate', 'release'),
+      'workflow_complete completed',
+    ]);
+    expect(events[failed.length].metadata).toEqual(events[0].metadata);
+    expect(events[failed.length + 2].metadata).toEqual({ attempt: 2 });
+  });
+
+  it('continues the event log after its last line was cut off', async () => {
+    const planPath = await writePlan({
+      id: 'cut',
+      phases: { build: { enabled: true, steps: [{ id: 'compile', name: 'Compile', prompt: '!test -e fixed' }] } },
+    });
+    await execute(planPath);
+    const { run_id: runId } = readValidState(stateFile(planPath));
+    const log = path.join(path.dirname(planPath), runId.split('-run-')[1], 'events.jsonl');
+    const whole = fs.readFileSync(log, 'utf-8');
+    const count = whole.trimEnd().split('\n').length;
+    fs.writeFileSync(log, whole.slice(0, -40));
+
+    fs.writeFileSync(path.join(root, 'fixed'), '');
+    await execute(planPath, '--resume', runId);
+
+    // The cut line stays as it is, alone on its line. Its ID was never readable, so the next line has it
+    const lines = fs.readFileSync(log, 'utf-8').trimEnd().split('\n');
+    expect(() => JSON.parse(lines[count - 1])).toThrow(SyntaxError);
+    lines.splice(count - 1, 1);
+    const events = lines.map((line): RunEvent => JSON.parse(line));
+    expect(events.map((event) => event.event_id)).toEqual(events.map((_event, i) => i + 1));
+    expect(events[count - 1]).toMatchObject({ event_id: count, type: 'workflow_resumed' });
   });
 
   it('matches the schema when the run waits for an approval, and when it is resumed', async () => {
@@ -164,11 +334,34 @@ describe('the record of a run', () => {
     expect(waiting).toMatchObject({ status: 'awaiting_approval', awaiting_approval: { phase: 'release', step_id: 'ship' } });
     expect(exit.mock.calls).toEqual([[EXIT_AWAITING_APPROVAL]]);
 
+    const stopped = eventLog(planPath);
+    expect(transitions(stopped)).toEqual([
+      'workflow_start started',
+      ...emptyPhases('frame', 'architect'),
+      'phase_start build started',
+      'step_start build:compile started',
+      'step_complete build:compile completed',
+      'phase_complete build completed',
+      ...emptyPhases('evaluate'),
+      'phase_start release started',
+      'approval_request release:ship pending',
+    ]);
+    expect(stopped.at(-1)?.metadata).toEqual({ reasons: ['require_approval_for'] });
+
     await execute(planPath, '--resume', waiting.run_id, '--approve', 'ship');
 
     const resumed = readValidState(stateFile(planPath));
     expect(resumed).toMatchObject({ run_id: waiting.run_id, status: 'completed' });
     expect(resumed.phases.release.steps.ship.approved_at).toBeDefined();
+    // The release phase started before the run stopped, so it does not start again
+    expect(transitions(eventLog(planPath).slice(stopped.length))).toEqual([
+      'workflow_resumed started',
+      'approval_granted release:ship completed',
+      'step_start release:ship started',
+      'step_complete release:ship completed',
+      'phase_complete release completed',
+      'workflow_complete completed',
+    ]);
   });
 
   it('matches the schema with the cost and tokens of steps and of an on_failure handler', async () => {
@@ -224,6 +417,18 @@ describe('the record of a run', () => {
       phases: { build: { steps: { implement: { attempts: 2, cost_usd: 0.2, tokens_used: { input: 200, output: 20 } } } } },
       failure_recoveries: [{ ...handled, attempt: 1, action: 'retry' }, { ...handled, attempt: 2, action: 'stop' }],
     });
+
+    const events = eventLog(planPath);
+    const ended = events.filter((event) => event.type === 'step_error');
+    expect(ended.map((event) => event.metadata)).toEqual([1, 2].map((attempt) => ({
+      attempt, result: 'failure', decided_by: 'response_block', cost_usd: 0.1, tokens_used: { input: 100, output: 10 },
+    })));
+    expect(events.filter((event) => event.type === 'step_retry').map((event) => event.metadata)).toEqual([{
+      attempt: 2, reason: 'handler_asked_retry', handler: '/diagnose', handler_cost_usd: 0.05, handler_tokens_used: { input: 50, output: 5 },
+    }]);
+    expect(events.at(-1)?.metadata).toEqual({
+      run_status: 'failed', steps_completed: 0, cost_usd: 0.3, tokens_used: { input: 300, output: 30 }, failure_recoveries: 2,
+    });
   });
 
   it.each([
@@ -251,6 +456,46 @@ describe('the record of a run', () => {
 
     const statuses = trials.map((trial) => readValidState(path.join(trial.artifacts_dir ?? '', 'state.json')).status);
     expect(statuses).toEqual(['paused', 'completed']);
+
+    const logs = trials.map(({ artifacts_dir: dir = '' }) =>
+      transitions(readValidLog(path.join(dir, 'events.jsonl'), readJson(path.join(dir, 'state.json')).run_id)));
+    expect(logs).toEqual([
+      [
+        'workflow_start started',
+        'phase_skip architect skipped',
+        'phase_start frame started',
+        'step_start frame:frame-read-work-item started',
+        'step_complete frame:frame-read-work-item completed',
+        'phase_complete frame completed',
+        'phase_start build started',
+        'step_start build:build-implement started',
+        'step_complete build:build-implement completed',
+        'step_start build:build-commit started',
+        'step_complete build:build-commit completed',
+        'phase_complete build completed',
+        'phase_start evaluate started',
+        'step_start evaluate:evaluate-report started',
+        'step_complete evaluate:evaluate-report completed',
+        'phase_complete evaluate completed',
+        // Release never runs in an eval
+        'checkpoint pending',
+      ],
+      [
+        'workflow_start started',
+        'phase_skip architect skipped',
+        'phase_skip evaluate skipped',
+        'phase_skip release skipped',
+        'phase_start frame started',
+        'step_start frame:frame-read-work-item started',
+        'step_complete frame:frame-read-work-item completed',
+        'phase_complete frame completed',
+        'phase_start build started',
+        'step_start build:build-implement started',
+        'step_complete build:build-implement completed',
+        'phase_complete build completed',
+        'workflow_complete completed',
+      ],
+    ]);
 
     for (const { task_id: task } of trials) {
       const plan = path.join(root, 'work', task, 'trial-1', 'repo', '.fractary', 'faber', 'runs', `eval-${task}-1`, 'plan.json');

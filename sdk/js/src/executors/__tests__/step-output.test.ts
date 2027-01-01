@@ -1,9 +1,9 @@
 /**
  * @fractary/faber - Step Output Tests
  *
- * The run's state file is committed, and git history is permanent. Text from
- * outside FABER's code (command output, a session's errors, an exception) can
- * hold a secret, so none of it may reach that file.
+ * The run's state file and event log are committed, and git history is
+ * permanent. Text from outside FABER's code (command output, a session's errors,
+ * an exception) can hold a secret, so none of it may reach those files.
  */
 
 import * as fs from 'fs';
@@ -102,10 +102,11 @@ describe('step output', () => {
     return new WorkflowExecutor(registry).execute(workflow, { workId: '42', workingDirectory: root, runState, ...options });
   };
 
-  /** The state file's text, which must not hold the marker, and its data */
-  const savedState = (runState: RunStateStore): { text: string; state: RunState } => {
+  /** The text of the state file and the event log, which must not hold the marker, and the state */
+  const savedState = (runState: RunStateStore): { text: string; log: string; state: RunState } => {
     const text = fs.readFileSync(runState.statePath, 'utf-8');
-    return { text, state: JSON.parse(text) as RunState };
+    const log = fs.readFileSync(runState.eventsPath, 'utf-8');
+    return { text: text + log, log, state: JSON.parse(text) as RunState };
   };
 
   beforeEach(() => {
@@ -181,6 +182,49 @@ describe('step output', () => {
     const { text, state } = savedState(runState);
     expect(text).not.toContain(MARKER);
     expect(state.phases.build.steps.check.error).toBe('1 test failed');
+  });
+
+  it.each(['failure', 'pending_input'])("keeps the message of a step's %s block out of the event log", async (status) => {
+    const runState = newRun();
+    await run(new ScriptedExecutor(() => session(block({ status, message: MARKER, errors: [MARKER] }))), runState);
+
+    const { log, state } = savedState(runState);
+    // The state file may keep the message, cut to 500 characters. An event never does
+    expect(state.error).toContain(MARKER);
+    expect(log).toContain('"type":"step_error"');
+    expect(log).not.toContain(MARKER);
+  });
+
+  it('keeps the text of an on_failure value that is not supported, and of a permission mode, out of the event log', async () => {
+    workflow.result_handling = { on_failure: MARKER };
+    const unsupported = newRun();
+    await run(new ScriptedExecutor(() => session(block({ status: 'failure', message: 'm', errors: ['e'] }))), unsupported);
+    expect(savedState(unsupported).log).not.toContain(MARKER);
+
+    workflow.phases.build.steps[0].permission_mode = MARKER as never;
+    const unknownMode = newRun();
+    await expect(run(new ScriptedExecutor(() => session('')), unknownMode)).rejects.toThrow(MARKER);
+    expect(savedState(unknownMode).log).not.toContain(MARKER);
+  });
+
+  it('names an on_failure handler in the event log by its command, without its arguments', async () => {
+    workflow.phases.build.max_retries = 2;
+    const step = (): ExecutorResult => session(block({ status: 'failure', message: 'm', errors: ['e'] }));
+    const handler = (): ExecutorResult =>
+      session(block({ status: 'success', message: MARKER, recovery_plan: { action: 'retry', requires_approval: false } }));
+    const handlersFor = async (onFailure: string): Promise<unknown[]> => {
+      workflow.result_handling = { on_failure: onFailure };
+      const runState = newRun();
+      await run(new ScriptedExecutor(step, handler), runState);
+      const { log } = savedState(runState);
+      expect(log).not.toContain(MARKER);
+      return log.trimEnd().split('\n')
+        .map((line) => JSON.parse(line) as { type: string; metadata?: { handler?: string } })
+        .filter((event) => event.type === 'step_retry')
+        .map((event) => event.metadata?.handler);
+    };
+    expect(await handlersFor(`/acme-debug --note "${MARKER}"`)).toEqual(['/acme-debug', '/acme-debug']);
+    expect(await handlersFor(`/home/${MARKER}/debug.sh`)).toEqual(['unknown', 'unknown']);
   });
 
   it('cuts the message of a step that waits for input at 500 characters', async () => {
@@ -327,7 +371,7 @@ describe('step output', () => {
       expect(read(runState, 'build.check.1', 'output.txt')).toBe('stdout-walrus');
 
       git(...args);
-      expect(staged()).toEqual([path.relative(root, runState.statePath)]);
+      expect(staged()).toEqual([runState.eventsPath, runState.statePath].map((file) => path.relative(root, file)).sort());
     });
 
     it('is found next to the state file of a runs folder the project moved', async () => {

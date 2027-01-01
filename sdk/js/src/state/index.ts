@@ -24,6 +24,17 @@ export type {
   RunFailureRecovery,
   RunTokens,
 } from './run-state.js';
+export type {
+  RunEvent,
+  RunEventType,
+  RunEventMetadata,
+  RunEventError,
+  RunErrorCode,
+  RunWarningCode,
+  RunApprovalReason,
+  RunRetryReason,
+  RunStepDecidedBy,
+} from './run-events.js';
 export { RunDetail } from './run-detail.js';
 export type { RunDetailOptions } from './run-detail.js';
 export type { SessionContext, LoadSessionOptions, SaveSessionOptions } from './session.js';
