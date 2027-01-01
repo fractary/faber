@@ -61,7 +61,7 @@ Event Types:
   Git:      commit_create, branch_create, pr_create, pr_merge
   Other:    checkpoint, skill_invoke, agent_invoke, decision_point,
             retry_loop_enter, retry_loop_exit, approval_request,
-            approval_granted, approval_denied, hook_execute
+            approval_granted, approval_denied, hook_execute, warning
 
 Output:
   JSON object with event details and file path
@@ -197,7 +197,7 @@ VALID_TYPES=(
     "spec_generate" "spec_validate" "test_run" "docs_update"
     "checkpoint" "skill_invoke" "agent_invoke" "decision_point"
     "retry_loop_enter" "retry_loop_exit"
-    "approval_request" "approval_granted" "approval_denied" "hook_execute"
+    "approval_request" "approval_granted" "approval_denied" "hook_execute" "warning"
 )
 
 TYPE_VALID=false

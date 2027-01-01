@@ -36,6 +36,7 @@ export const EventTypes = [
     "approval_granted",
     "approval_denied",
     "hook_execute",
+    "warning",
 ];
 export const Phases = [
     "frame",

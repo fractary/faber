@@ -219,6 +219,7 @@ The Run ID system supports 25+ event types:
 - `skill_invoke` - Skill invoked
 - `agent_invoke` - Agent invoked
 - `hook_execute` - Hook executed
+- `warning` - Something a person should know about, which did not stop the run
 
 ## Event Schema
 

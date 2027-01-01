@@ -355,6 +355,7 @@ The following event types are supported:
 - `validation_failed` - Input validation failed
 - `timeout` - Operation timed out
 - `retry` - Operation being retried
+- `warning` - Something a person should know about, which did not stop the run
 
 ## Data Structure
 

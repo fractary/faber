@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://raw.githubusercontent.com/fractary/faber/main/records/schemas/event.schema.json",
   "title": "FABER Run Event Schema",
-  "description": "One event of a run: a line of events.jsonl, or a file of an events/ folder. It describes the Event Gateway's FaberEvent (mcp/server/src/types.ts), and a test holds its lists to the gateway's",
+  "description": "One event of a run: a line of events.jsonl, or a file of an events/ folder. It describes the Event Gateway's FaberEvent (mcp/server/src/types.ts), and a test holds its lists to the gateway's. A line with source runner was written by the runner's code (sdk/js/src/state/run-events.ts), and only such a line counts as a fact. It holds IDs, statuses, numbers, codes and fixed sentences, and never text that a model, a command or a person wrote",
   "type": "object",
   "required": ["event_id", "type", "timestamp", "run_id"],
   "additionalProperties": true,
@@ -10,7 +10,7 @@
     "event_id": {
       "type": "integer",
       "minimum": 1,
-      "description": "Sequence number within the run, from 1"
+      "description": "Sequence number within the run, from 1. The runner's go on when the run is resumed"
     },
     "type": {
       "type": "string",
@@ -48,7 +48,8 @@
         "approval_request",
         "approval_granted",
         "approval_denied",
-        "hook_execute"
+        "hook_execute",
+        "warning"
       ],
       "description": "What happened"
     },
@@ -60,7 +61,7 @@
     "run_id": {
       "type": "string",
       "minLength": 1,
-      "description": "The run. The gateway accepts {org}/{project}/{uuid}, {plan_id}/{run_suffix} and {plan_id}"
+      "description": "The run. The gateway accepts {org}/{project}/{uuid}, {plan_id}/{run_suffix} and {plan_id}. The runner writes the run_id of the state file, {plan_id}-run-{run_suffix}"
     },
     "phase": {
       "type": "string",
@@ -78,15 +79,15 @@
     },
     "user": {
       "type": "string",
-      "description": "Who triggered the event. The gateway takes it from the environment when its caller gives none"
+      "description": "Who triggered the event. The gateway takes it from the environment when its caller gives none. Runner lines leave it out"
     },
     "source": {
       "type": "string",
-      "description": "What wrote the event, such as a skill or a script. The gateway always sets it"
+      "description": "What wrote the event, such as a skill or a script. The gateway always sets it. It is runner for a line the runner's code wrote"
     },
     "message": {
       "type": "string",
-      "description": "Description of the event, for a person to read"
+      "description": "Description of the event, for a person to read. Runner lines leave it out"
     },
     "duration_ms": {
       "type": "number",
@@ -96,15 +97,27 @@
     "metadata": {
       "type": "object",
       "additionalProperties": true,
-      "description": "More facts, which depend on the type"
+      "description": "More facts, which depend on the type. Costs and tokens that were not reported are absent, never zero"
     },
     "artifacts": {
       "type": "array",
       "items": { "$ref": "#/definitions/artifact" },
-      "description": "Artifacts the event created or changed"
+      "description": "Artifacts the event created or changed. Runner lines leave them out"
     },
     "error": {
       "$ref": "#/definitions/error"
+    }
+  },
+  "if": {
+    "required": ["source"],
+    "properties": { "source": { "const": "runner" } }
+  },
+  "then": {
+    "properties": {
+      "run_id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*-run-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}Z(-[0-9]+)?$" },
+      "user": false,
+      "message": false,
+      "artifacts": false
     }
   },
   "definitions": {

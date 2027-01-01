@@ -37,6 +37,7 @@ export const EventTypes = [
   "approval_granted",
   "approval_denied",
   "hook_execute",
+  "warning",
 ] as const;
 
 export type EventType = (typeof EventTypes)[number];
