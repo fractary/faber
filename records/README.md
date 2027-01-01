@@ -43,18 +43,18 @@ The runner writes one line to `{run_suffix}/events.jsonl`, beside the state file
 | `workflow_complete`, `workflow_error` | `completed`, `failed` | `run_status`, `steps_completed`, `cost_usd`, `tokens_used` and `failure_recoveries` of the whole run |
 | `checkpoint` | `pending` | The same, for a run that stopped `paused` |
 | `checkpoint` | None | `detail_archive`: what this stop archived. It is the last line of every stop ([Detail](#detail)) |
-| `warning` | None | `code`, `steps` when it is about a number of steps, `field` when it is about a fact, and `reason` when detail is not archived |
+| `warning` | None | `code`, `steps` when it is about a number of steps, `field` when it is about a fact, and `reason` when detail is not archived or a save is not written or not pushed |
 
 | Field | Values |
 |---|---|
 | `decided_by` | `exit_code`, `response_block`, `no_block`, `invalid_block` (a block whose status is unknown), `executor_error` |
 | `reason` of a `step_retry` | `on_failure_retry`, `handler_asked_retry` |
-| `reason` of a `warning` | `config_not_readable`, `source_name_form`, `source_not_found`, `source_not_usable`, `local_source_not_ignored`, `local_source_in_detail`, `read_failed`, `write_failed`, `timeout` ([Detail](#detail)) |
+| `reason` of a `warning` | `config_not_readable`, `source_name_form`, `source_not_found`, `source_not_usable`, `local_source_not_ignored`, `local_source_in_detail`, `read_failed`, `write_failed`, `timeout` ([Detail](#detail)). `no_repository`, `run_id_form`, `summary_not_readable`, `ref_not_usable`, `git_failed`, `no_remote`, `push_refused`, `push_failed`, `push_timeout` ([Saves](#saves)) |
 | `reasons` | `require_approval_for`, `phase_require_approval`, `pause_before_release` |
-| `code` of a warning | `detail_not_ignored`, `detail_not_written`, `transcript_not_written`, `detail_not_archived`, `permissions_bypassed`, `events_not_written`, `fact_not_written` |
+| `code` of a warning | `detail_not_ignored`, `detail_not_written`, `transcript_not_written`, `detail_not_archived`, `permissions_bypassed`, `events_not_written`, `fact_not_written`, `save_not_written`, `save_not_pushed` |
 | `field` of a warning | The fact's name, as in [Facts](#facts): `model`, `plugins.commit`, `loaded.skills`, `user` and so on, or `detail_archive.attempts`. Never its value |
 | `error.code` of a step | `exit_code`, `reported_failure`, `pending_input`, `no_response_block`, `invalid_response_block`, `executor_error`, `step_failed` (the program that ran the step did not say how its result was decided) |
-| `error.code` of a phase or a run | `step_failed`, `steps_failed`, `budget_spent`, `unknown_permission_mode`, `run_failed` |
+| `error.code` of a phase or a run | `step_failed`, `steps_failed`, `budget_spent`, `unknown_permission_mode`, `other_runner`, `save_required`, `run_failed`. The state file has the two about saves in `error_code` |
 
 A later minor change can add types, fields and values.
 
@@ -167,6 +167,64 @@ The time limit counts from the start of a stop's archive, with the listing of fi
 
 **What the record cannot know.** The runner trusts its list in `detail/.archive.json` and reads nothing back from storage. When a step forged the list, or someone removed files from storage between two stops, the record says `archived: true` of detail that is not there.
 
+### Saves
+
+A run's working tree can be removed, and its machine can be deleted. So the runner saves the summary of a run to a git ref of the run's own, at the end of every step attempt and at every stop. The writer is `sdk/js/src/state/run-save.ts`, and `scripts/run-ref-host-test.sh` tests the same form against a code host. Runs of `workflow-execute` are saved. Eval trials are not, nor are runs of another caller of the SDK that does not ask for it.
+
+| Part | Form |
+|---|---|
+| Ref | `refs/faber/runs/{run_id}`, outside branches and tags. All worktrees of the repository share it. An ordinary clone or fetch does not bring it: `git fetch origin 'refs/faber/runs/*:refs/faber/runs/*'` does, and never replaces a save that was not pushed |
+| Tree | The summary files under the paths they have in the plan's folder: `plan.json`, `state-{run_suffix}.json`, `{run_suffix}/events.jsonl`. Nothing else: no `detail/`, and no file of another run. A plan or a log that is not in the folder is not in the save |
+| Parents | The save before it, then the head commit of the work. The first save has only the second, and a repository without a commit only the first. So a fetch of the ref brings the record and the work, also when no branch on the code host has that commit |
+| Author and committer | `FABER runner <runner@faber.invalid>`. The date is the state file's `updated_at`, in whole seconds |
+| Message | `run {run_id}, event {event_id}`: the highest event ID in the saved log, or 0 without one |
+
+A save is made through git objects. It touches no branch, no index and no working tree. It names no host and no person: only the record in it can name a person, who approved a step. The plan snapshot is in it as it is in the folder, with the work item's title and the prompts of the steps.
+
+**The work.** The state file says what the save stands on, in `work`. It is set just before each save, also when that save then fails, and is absent in a run that was never saved.
+
+| Field | What it says |
+|---|---|
+| `work.commit` | The head commit of the repository that the steps work in. `null` when there is none |
+| `work.unsaved` | The number of paths with changes that no commit holds: changed, staged, deleted and new files that git does not ignore. **They are not in the save.** The run's own files are not counted, and those of other runs are. A renamed file counts as two. `null` when git did not say, or not within 10 seconds |
+
+**When a run is saved.** At a stop, the state of the stop is saved first, then the detail is archived, then the run is saved and pushed. So the last save of a run that stopped holds the stop's state and its `checkpoint` line. A warning about that last save comes after it, and is only in the log on the machine. With `required` there is one more save, before the first step of each start or resume.
+
+`faber.runs.save` in `.fractary/config.yaml`, or `FABER_RUNS_SAVE` in the environment, which takes its place, says what becomes of a save:
+
+| Value | What the runner does |
+|---|---|
+| None, or `local` | Writes the ref and pushes nothing. With none, the command says so at the start of every run |
+| `push` | Pushes the ref after each save, to the remote `origin`. When that fails the run goes on, and the next save point pushes everything |
+| `required` | The same, and starts no step, no retry and no `on_failure` handler until the last save is on the code host. It tries a push once more, and then stops the run: `status` is `failed` and `error_code` is `save_required`. In a resume the run goes on |
+
+**When a save is missing.** The log has a `warning` with the code `save_not_written`, or `save_not_pushed` when the ref is only on this machine. There is one for as long as the same thing is wrong, and another one when it is wrong again after a save that succeeded. So a log that ends without one more does not say that the code host has the last save.
+
+| `reason` | Code | What happened |
+|---|---|---|
+| `no_repository` | `save_not_written` | The steps work in no git repository, or git cannot be run there |
+| `run_id_form` | `save_not_written` | The plan's ID is not in FABER's form, in a run from before it was checked |
+| `summary_not_readable` | `save_not_written` | The plan, the state or the log is not a plain file, is larger than 16 MiB, or cannot be read or written |
+| `ref_not_usable` | `save_not_written` | The run's ref stands for another ref, such as a branch, or names no commit |
+| `git_failed` | `save_not_written` | Git did not write an object or the ref |
+| `no_remote` | `save_not_pushed` | The repository has no remote `origin` |
+| `push_refused` | `save_not_pushed` | The code host answered and did not take the ref, for example by a rule |
+| `push_failed` | `save_not_pushed` | There was no answer about the ref: no connection, no sign-in, or a `pre-push` hook that stopped it |
+| `push_timeout` | `save_not_pushed` | The push took longer than it may, 120 seconds |
+
+**One runner at a time.** The runner reads the run's ref when it starts, and the ref then moves only from the save that this runner knows. A push is never forced. When the ref in the repository has moved, or the code host refuses a push because its ref is not behind this one, another runner has continued the run. This runner then stops, in every setting, and writes no more saves. Its state file says `failed` with the `error_code` `other_runner`, also when the run had just completed or waits for an approval: then `workflow_error` and another `checkpoint` come after the lines of that stop. The saves of the other runner stay as they are, and they are the record to trust. Two runners in one working tree also share its files, so there the state file is of the one that wrote last.
+
+**Liveness.** While it works, the runner keeps a small file in the repository's common git directory (`git rev-parse --git-common-dir`), where no commit step can stage it and every worktree finds it. It is not part of the record and is in no save.
+
+```
+{git common dir}/faber/runs/{run_id}.alive
+{"host":"build-1","pid":4711,"updated_at":"2030-03-07T10:00:04.000Z"}
+```
+
+- `host` is the machine's host name, `pid` the runner's process ID there, and `updated_at` the time of the last write, in UTC. The runner replaces the file as a whole when it starts, at every save point and every 30 seconds.
+- It is removed when the runner stops. A file that stays is of a runner that was killed: a run whose state says `in_progress` is interrupted when there is no file, or when the process it names, on this host, is gone.
+- It can be missing although the runner works: when it could not be written, outside a repository, or when the run is not saved. A process ID can be used again by another program, so look at `updated_at` too.
+
 ### What the schemas do not check
 
 These checks are the reader's:
@@ -208,12 +266,12 @@ Each folder is laid out as a runs folder (`.fractary/faber/runs/`), so a reader 
 
 | Folder | Holds |
 |---|---|
-| `version-1/` | The current shape: runs of three plans. `acme-widgets-7` has five runs, from before facts were written. One completed after an approval, one failed after a retry, one waits for an approval, and one stopped while a step ran: the `-2` at the end of its name means it started in the same second as another. The fifth, of 15:00, is a run that a session took over, so its writer is `session`. Each has the event log the runner would have written. The log of the fifth ends with the failed test: the runner was killed while the step's `on_failure` handler ran, and what the session did afterwards is in no line. `acme-widgets-8`, whose plan is not here, has one run with every fact: shell and agent steps, a retry, a step on a plain API, a validator, a model and a skill name that were left out, an approval by `jdoe`, and another `workflow_hash` after the resume. `acme-widgets-9`, whose plan is not here either, has one run that archived its detail at three stops: it failed and its storage did not take one file, then it waited for an approval, then it completed. Each step says where its detail is |
+| `version-1/` | The current shape: runs of four plans. `acme-widgets-7` has five runs, from before facts were written. One completed after an approval, one failed after a retry, one waits for an approval, and one stopped while a step ran: the `-2` at the end of its name means it started in the same second as another. The fifth, of 15:00, is a run that a session took over, so its writer is `session`. Each has the event log the runner would have written. The log of the fifth ends with the failed test: the runner was killed while the step's `on_failure` handler ran, and what the session did afterwards is in no line. `acme-widgets-8`, whose plan is not here, has one run with every fact: shell and agent steps, a retry, a step on a plain API, a validator, a model and a skill name that were left out, an approval by `jdoe`, and another `workflow_hash` after the resume. `acme-widgets-9`, whose plan is not here either, has one run that archived its detail at three stops: it failed and its storage did not take one file, then it waited for an approval, then it completed. Each step says where its detail is. `acme-widgets-10`, whose plan is not here, has two runs that were saved: the push of one save failed in the first, and another runner continued the second |
 | `version-0/` | The same shape without `record_version` and `writer`: a failed and a completed CLI run, a plugin run with its `sessions` and its `events/` folder, and a plugin run that names its writer, `session`. The failed run's `error` holds step output, as it did before version 1 |
 | `phases-as-list/` | An older shape: `phases` and `steps` are lists, with `current_step`, `sessions` and `work_items` |
 | `plugin-state-schema/` | The shape of the state schema the plugin had before this folder existed |
 | `org-project-uuid/` | The older layout `{org}/{project}/{uuid}/` with the Event Gateway's `state.json`, `metadata.json` and `events/`. Events 5 to 8 are as agent sessions wrote them by hand: without `source`, two without `event_id`, and one of a type that is not in the list. `events.jsonl` is that folder as the gateway consolidates it |
-| `hostile/` | Version 1 records a careless reader would trust. One is valid, and its text is hard to handle: markup, terminal escape sequences, orders to the reader, paths, ref names, hidden characters, half of a surrogate pair, very long strings, and keys such as `__proto__` (`acme-widgets-13`). Also a record whose IDs are not in FABER's forms, which is not valid (`acme-widgets-14`), and a valid one whose `run_id` and `plan_id` name another run than its file and folder (`acme-widgets-15`). The run `acme-widgets-16` failed, and its event log is hard to read: a line of another source and a line with text that the runner never writes both say that it passed, a line with text in the place of a token count and a line whose step ID is a sentence say so too, two IDs occur twice, one is out of order, one line is a list, and the last line is cut off. The run `acme-widgets-17` has text in the place of facts, in its state file and its log: markup, orders to the reader, folders, and a user on a line that may have none. The run `acme-widgets-18` has markup, orders, folders and addresses where its files say what was archived and why not |
+| `hostile/` | Version 1 records a careless reader would trust. One is valid, and its text is hard to handle: markup, terminal escape sequences, orders to the reader, paths, ref names, hidden characters, half of a surrogate pair, very long strings, and keys such as `__proto__` (`acme-widgets-13`). Also a record whose IDs are not in FABER's forms, which is not valid (`acme-widgets-14`), and a valid one whose `run_id` and `plan_id` name another run than its file and folder (`acme-widgets-15`). The run `acme-widgets-16` failed, and its event log is hard to read: a line of another source and a line with text that the runner never writes both say that it passed, a line with text in the place of a token count and a line whose step ID is a sentence say so too, two IDs occur twice, one is out of order, one line is a list, and the last line is cut off. The run `acme-widgets-17` has text in the place of facts, in its state file and its log: markup, orders to the reader, folders, and a user on a line that may have none. The run `acme-widgets-18` has markup, orders, folders and addresses where its files say what was archived and why not. The run `acme-widgets-19` has them where its files say what a save stands on, why one is missing, and why the run stopped |
 | `unreadable/` | Two state files that are not JSON: one is cut off, one never was. A reader counts them and does not drop them silently |
 
 `fixtures/index.json` lists every file:

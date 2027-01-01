@@ -128,13 +128,40 @@ faber:
     path: .fractary/faber/runs         # Directory for run artifacts
     approver_name: true                # Name who approved a step in the run's committed record
     detail_archive: run-detail         # Optional: the file handler that runs send their local detail to
+    save: push                         # Optional: local, push or required. Whether the record of a run is pushed
 ```
 
 `runs.approver_name` is `true` by default: `workflow-execute --approve` then writes the name of the operating-system user who ran it to the run's state file and event log. Both files are meant to be committed. The name is a label, not proof. Set it to `false` to write no name. For a plan in a linked git worktree, a `false` in the config of the main checkout counts too. The time of the approval is recorded either way.
 
+#### Saves of a run's record
+
+At the end of every step attempt and each time a run stops, `workflow-execute` saves the run's plan, state file and event log to a git ref of the run's own, `refs/faber/runs/{run_id}`. It changes no branch, no index and no file of the working tree. `runs.save` says whether that ref leaves the machine:
+
+| Value | What happens |
+|-------|--------------|
+| Not set | The ref stays on this machine, and the command says so at the start of every run |
+| `local` | The same, without that line |
+| `push` | The ref is pushed to the remote `origin` after each save. When that fails, the command warns, the run goes on, and the next save pushes everything |
+| `required` | As `push`, but no step starts until the last save is on the code host. When it cannot be pushed, the run stops as `failed`, and can be resumed. Use it on a machine that is deleted after the run |
+
+`FABER_RUNS_SAVE` in the environment takes the config's place, so a machine can set it without a config file. Any other value is refused before the run starts. The config is read in the root that the plan belongs to. When it cannot be read, it counts as not set, so a machine that must not lose a record should use the variable.
+
+- **A pushed record is as public as the repository.** It holds costs, models, the work item's title, the prompts of the steps and, unless `approver_name` is `false`, who approved a step. It holds no step output: see [Archive of run detail](#archive-of-run-detail) for that.
+- The push also carries the commits of the work that the code host does not have yet, without a branch for them. Changes that are not committed are counted in the record, and are not saved.
+- It is an ordinary `git push` with the sign-in that git has on the machine. It never asks for a password, is never forced, and may take 120 seconds. The project's own `pre-push` hook runs each time.
+- When another runner continued the same run, this one stops and leaves the other's saves as they are.
+
+An ordinary fetch does not bring these refs. This one does:
+
+```bash
+git fetch origin 'refs/faber/runs/*:refs/faber/runs/*'
+```
+
+[records/README.md](../../records/README.md#saves) has the form of a save and the reasons why one can be missing.
+
 #### Archive of run detail
 
-A run's transcripts, command output and step notes stay on the machine, in a `detail/` folder that git ignores. `runs.detail_archive` names an entry under `file.handlers`, and `workflow-execute` then sends the detail there each time a run stops. It has no default: without it, nothing leaves the machine. A storage that is configured for logs is not used instead.
+A run's transcripts, command output and step notes stay on the machine, in a `detail/` folder that git ignores. `runs.detail_archive` names an entry under `file.handlers`, and `workflow-execute` then sends the detail there each time a run stops. It has no default: without it, no detail leaves the machine. A storage that is configured for logs is not used instead.
 
 ```yaml
 faber:

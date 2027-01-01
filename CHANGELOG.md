@@ -16,6 +16,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The record of a run outlasts its working tree, and can outlast its machine** (the first part of H1.7 of `docs/specs/run-records-and-save-points.md`). `records/README.md` has the form of a save, the new fields, codes and reasons
+  - At the end of every step attempt and at every stop, `workflow-execute` commits the run's plan, state file and event log to a git ref of the run's own, `refs/faber/runs/{run_id}`. It touches no branch, no index and no working tree, and never holds the run's local detail. The ref also carries the head commit of the work
+  - **The new setting `faber.runs.save`**, or `FABER_RUNS_SAVE` in the environment, is `local`, `push` or `required`. `push` pushes the ref to `origin` after each save, never by force, and goes on with a warning when that fails. `required` starts no step until the last save is on the code host, for a machine that will be deleted. Any other value is refused before the run starts. **Nothing is pushed unless the setting asks for it.** Without it, the command says at the start of every run that the record stays on the machine
+  - **One runner at a time**: when another runner has saved the run meanwhile, this one stops, and its state says `failed` with the new `error_code` `other_runner`. A run that `required` stopped has `save_required`. Both exit with code 1
+  - The state file has the new `work`: the head commit, and how many changed paths no commit holds. Those changes are not saved
+  - What goes wrong with a save never fails a run without `required`: the command warns with the new codes `save_not_written` and `save_not_pushed`, each with a `reason`. **Outside a git repository, every run now has one such warning**
+  - While a run goes on, a small file in the git directory, `faber/runs/{run_id}.alive`, names the host, the process and the time
+  - Not in this part: fetching runs with a command, and resuming a run on another machine
+  - `record_version` stays 1, and earlier runs still resume and match. New sample runs are in `records/fixtures/`. Eval trials write no ref
+  - JS SDK: `WorkflowExecuteOptions` has `save` and `savePushTimeoutMs`, and `readRunSave` reads the setting. `WorkflowExecuteResult` has `error_code`. `RunSaver` writes the saves, and `RunStateStore` has `recordWork`
 - **Every agent step keeps a transcript, and a run's detail can be archived** (the second part of H1.5 of `docs/specs/run-records-and-save-points.md`). `records/README.md` has the layout, the new fields, codes and reasons
   - Each attempt of an agent step writes `transcript.jsonl` to the run's local detail, which git ignores: the prompt, then every message of the session, line by line while it runs. A step on a model's API has its request and its response. The session of an `on_failure` handler is in `handler-transcript.jsonl`. None of it reaches the state file or the event log
   - A step cannot make git carry detail by accident: when it removes or changes the folder's `.gitignore`, the runner puts it back and warns. The runner follows no link in the folder, and no longer waits for ever when a named pipe is in a file's place
