@@ -5,7 +5,7 @@ status: proposed
 type: feature
 project: fractary/faber
 created: 2026-12-31
-updated: 2026-12-31
+updated: 2027-01-01
 author: claude-code
 priority: high
 ---
@@ -280,7 +280,24 @@ Sizes as in the hardening plan: **S** ≤ 1 day, **M** 2–4 days, **L** 1–2 w
 | H1.7 | Save points, close-out and liveness (§1.7): the run's ref, `runs fetch`, resume on another machine | A first test proves that the code host in use accepts, keeps and returns a ref outside branches and tags. After a run ends and its worktree is removed, `runs show` still gives its final status. After a run ends and its machine is deleted, a fresh clone on another machine gives its final status after `runs fetch`. A run stopped after step 3 on one machine continues at step 4 on another. A second runner on the same run is refused. A killed run is listed as interrupted | L |
 | H1.8 | Sink list in config | `runs events --follow` delivers every event once, in order; a listed sink appears in `runs list --json` by name and kind | S |
 
-**Where each milestone meets the code today.**
+**What is built (2027-01-01).** Four milestones are on `main`, in the order of §11.2. No version was changed and nothing was published.
+
+| ID | State | Pull request | Notes |
+|---|---|---|---|
+| H1.4 | Built | #287 | Closes F9. #288 restored the line endings of one file after it |
+| H1.5 | First part built. Second part not started | #289 | Closes F8 and F21, and corrects the documents of F13 that are in this repository. Transcripts, notes and the archive wait for question 2 of §9 |
+| H1.1 | Built | #290 | Schemas and fixtures are in `records/`. The state schema is generated from the SDK's `RunRecord` type. The plugin's state schema is a copy of it, and the plugin's second plan schema is deleted (F6) |
+| H1.2 | Built | #291 | `records/README.md` lists the types, fields and codes of a runner line |
+| H1.3 | Not started | | Next in the order of §11.2 |
+| H1.6 | Not started | | Waits for the reader package |
+| H1.7 | Not started | | |
+| H1.8 | Not started | | |
+
+- **Two pull requests followed H1.2.** #292 added a CI job for `mcp/server`. #293 refuses a new run, and a new plan, when the ID of a step or of the workflow is not in the form that `plugins/faber/config/workflow.schema.json` asks for, so that free text cannot reach the record through an ID.
+- **Built from details of question 9 (§9),** each as this file proposes it: the `.gitignore` inside `detail/` (#289), the writer's value and the `records/` folder (#290), the fields runner lines leave out and the `warning` type (#291), and the first of the two parts of H1.5. Each is named at the top of its pull request and is still the owner's to change.
+- **The rest of this file is as written on 2026-12-31.** The findings and Part 1 describe the code before these pull requests, and the line numbers in the table below have moved. Each pull request lists what it built, the names it chose and what it left alone.
+
+**Where each milestone met the code on 2026-12-31.**
 
 | ID | Code |
 |---|---|
@@ -430,6 +447,7 @@ This section is for the person or the session that builds from this spec. It add
 | 8 | H1.6, then the reader's half of H1.7 | One, when the reader is ready |
 | 9 | H1.8 | One |
 
+- **Steps 1 to 4 are built** (§1.9, "What is built"). The next is step 5, H1.3.
 - **One branch and one pull request per milestone,** in this repository's conventions: a feature branch from `main`, Conventional Commits, one concern per pull request (`CONTRIBUTING.md`).
 - **The real test of H1.7** pushes a ref under `refs/faber/runs/` to a throwaway repository on the code host, lists it, fetches it into a fresh clone, tries a push that is not a fast-forward, and tries the push with the kind of token a machine will have. It also notes whether branch protection or a ruleset touched the ref. The test ref is deleted afterwards.
 - **Before H1.2 exists,** a warning has no event to go to. It goes to the caller through the executor's warning callback (`sdk/js/src/executors/workflow-executor.ts:134-135`).
@@ -439,6 +457,7 @@ This section is for the person or the session that builds from this spec. It add
 - **In:** H1.4 as one pull request. Then the first part of H1.5 as a second one: every path of F21, the ignore entry, the fail-closed check, `output.txt` for a shell step, and the `errors` list of an agent step in detail.
 - **Out:** any change outside this repository; the reader package; events; run refs; transcripts and the archive; a version bump or a published package; anything in Part 2.
 - **Done when:** a plan made by `workflow-plan` from a workflow with `autonomy.require_approval_for` stops before that step with exit code 3; the plan records the CLI's real version and the branch that `workflow-plan` created; a failed shell step's output is absent from the state file, at step and at run level; `git add .` in the run's root never stages a detail file, also when the ignore rule is missing.
+- **State on 2027-01-01:** done (#287, #289). The same session went on to H1.1 and H1.2, as §11.6 asks (§1.9, "What is built").
 
 ### 11.4 Technical choices
 
