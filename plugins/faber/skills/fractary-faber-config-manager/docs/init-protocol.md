@@ -71,11 +71,14 @@ fractary-faber config init --autonomy "{level}" [--force]
 
 ### 7. Manage .gitignore
 
-Add the following entry to `.fractary/.gitignore` if it is not already present:
+Add each of the following entries to `.fractary/.gitignore` if it is not already present:
 
 ```
 faber/runs/.active-run-id
+faber/runs/**/detail/
 ```
+
+The rest of `faber/runs/` is meant to be committed. A run's `detail/` folder holds step output, which can hold a secret, so it stays on this machine.
 
 ### 8. Validate
 

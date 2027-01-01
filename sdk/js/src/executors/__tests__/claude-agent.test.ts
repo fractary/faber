@@ -177,6 +177,7 @@ describe('ClaudeAgentExecutor cost and tokens', () => {
     const result = await executor.execute('Do it', context({}), { provider: 'claude-agent' });
 
     expect(result.status).toBe('failure');
+    expect(result).toMatchObject({ error: 'Agent SDK error (error_max_turns)', errors: ['Reached maximum number of turns'] });
     expect(result.metadata).toMatchObject({ cost_usd: 0.5, tokens_used: { input: 9000, output: 800 } });
   });
 
@@ -186,5 +187,58 @@ describe('ClaudeAgentExecutor cost and tokens', () => {
 
     expect(result.metadata.cost_usd).toBeUndefined();
     expect(result.metadata.tokens_used).toBeUndefined();
+  });
+});
+
+describe('ClaudeAgentExecutor failures', () => {
+  it('quotes a result subtype of up to 64 characters', async () => {
+    const subtype = 'a'.repeat(64);
+    const result = await new ResultAgentExecutor({ subtype }).execute('Do it', context({}), { provider: 'claude-agent' });
+
+    expect(result.error).toBe(`Agent SDK error (${subtype})`);
+  });
+
+  it.each(['failed: some text', 'a'.repeat(65)])('does not quote a result subtype that is not a code: %s', async (subtype) => {
+    const executor = new ResultAgentExecutor({ subtype });
+    const result = await executor.execute('Do it', context({}), { provider: 'claude-agent' });
+
+    expect(result).toMatchObject({ status: 'failure', error: 'Agent SDK error (unknown)' });
+    expect(result.errors).toBeUndefined();
+  });
+
+  it('keeps the message of an exception beside a fixed error', async () => {
+    setAgentSdkLoader(() => Promise.reject(new Error('socket hang up')));
+    const result = await new ClaudeAgentExecutor().execute('Do it', context({}), { provider: 'claude-agent' });
+    setAgentSdkLoader(undefined);
+
+    expect(result).toMatchObject({ error: 'Claude Agent executor error', error_detail: 'socket hang up' });
+  });
+
+  it("reports a shell command's exit code, and keeps its output out of the error", async () => {
+    const result = await new ClaudeAgentExecutor().execute('!echo out; echo err >&2; exit 4', context({}), { provider: 'claude-agent' });
+
+    expect(result).toMatchObject({
+      status: 'failure',
+      output: 'out',
+      streams: { stdout: 'out', stderr: 'err' },
+      error: 'Command exited with code 4',
+      error_detail: 'err',
+      metadata: { provider: 'command', exit_code: 4 },
+    });
+  });
+
+  it('fails a command that could not be started with a fixed error', async () => {
+    // A real failed spawn keeps its 120 second timer, and the test process with it
+    class NoShellExecutor extends ClaudeAgentExecutor {}
+    Object.defineProperty(NoShellExecutor.prototype, 'spawnCommand', {
+      value: () => Promise.reject(new Error('spawn bash ENOENT')),
+    });
+    const result = await new NoShellExecutor().execute('!true', context({}), { provider: 'claude-agent' });
+
+    expect(result).toMatchObject({
+      status: 'failure',
+      error: 'Command could not be started',
+      error_detail: 'spawn bash ENOENT',
+    });
   });
 });

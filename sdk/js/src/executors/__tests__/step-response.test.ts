@@ -65,11 +65,11 @@ describe('applyStepResponse', () => {
     expect(result.error).toBeUndefined();
   });
 
-  it('turns a failure block into a step failure with its errors', () => {
+  it('turns a failure block into a step failure with its message, and its errors beside it', () => {
     const result = applyStepResponse(
       agentResult(json({ status: 'failure', message: 'Validation failed', errors: ['no tests', 'lint errors'] }))
     );
-    expect(result).toMatchObject({ status: 'failure', error: 'no tests; lint errors' });
+    expect(result).toMatchObject({ status: 'failure', error: 'Validation failed', errors: ['no tests', 'lint errors'] });
     expect(result.response?.errors).toEqual(['no tests', 'lint errors']);
   });
 
@@ -102,6 +102,22 @@ describe('applyStepResponse', () => {
     });
   });
 
+  it('cuts a long message at 500 characters and keeps it whole in error_detail', () => {
+    const message = `${'a'.repeat(499)}😀 and more`;
+    for (const status of ['failure', 'pending_input']) {
+      const result = applyStepResponse(agentResult(json({ status, message, errors: ['e'] })));
+      // The cut falls inside the emoji, and must not leave half of it
+      expect(result.error?.endsWith('a'.repeat(499))).toBe(true);
+      expect(result.error_detail).toBe(message);
+      expect(result.errors).toEqual(['e']);
+    }
+  });
+
+  it('fails a step whose block has no message with a fixed sentence', () => {
+    const result = applyStepResponse(agentResult(json({ status: 'failure', errors: ['e'] })));
+    expect(result).toMatchObject({ error: 'Step reported failure', errors: ['e'] });
+  });
+
   it('warns when the output has no response block', () => {
     const result = applyStepResponse(agentResult('Implemented the change.'));
     expect(result).toMatchObject({ status: 'warning', reason: 'no_response_block' });
@@ -120,7 +136,12 @@ describe('applyStepResponse', () => {
     });
     expect(
       applyStepResponse(agentResult(json({ status: 'pass', message: 'm' })), { requireResponse: true })
-    ).toMatchObject({ status: 'failure', reason: 'invalid_response_block' });
+    ).toMatchObject({
+      status: 'failure',
+      reason: 'invalid_response_block',
+      error: 'Validator step returned a response block with an invalid status',
+      error_detail: 'Status: "pass"',
+    });
   });
 
   it('keeps a step that could not run failed', () => {

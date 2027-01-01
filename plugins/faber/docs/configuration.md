@@ -540,12 +540,23 @@ FABER stores run artifacts in a consolidated directory structure:
     |-- events/          # Event log files
 ```
 
+A run of `workflow-execute` keeps its files in its plan's directory:
+
+```
+.fractary/faber/runs/{plan-id}/
+|-- plan.json                  # Execution plan
+|-- state-{run-suffix}.json    # State of one run
+|-- {run-suffix}/detail/       # Step output and error text of that run, never committed
+```
+
 **Why `.fractary/faber/runs/` is committable:**
 
 - Enables workflow state persistence across sessions
 - Provides team visibility into workflow progress
 - Allows historical tracking of workflow runs
 - Use `fractary-faber runs` CLI commands to query paths
+
+**What is not committed:** `.active-run-id`, and each run's `detail/` folder. Git history is permanent and step output can hold a secret, so the state file names why a step failed and `detail/` keeps the output. The config-manager skill's setup adds both to `.fractary/.gitignore`. A `detail/` folder is ignored in any case, through its own `.gitignore`.
 
 ### Listing Plans
 

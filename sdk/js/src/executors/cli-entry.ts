@@ -71,7 +71,9 @@ export async function executeStepCli(): Promise<void> {
     const errorResult: ExecutorResult = {
       output: '',
       status: 'failure',
-      error: error instanceof Error ? error.message : String(error),
+      // The message can quote the input, and a plugin run saves `error` in its committed state file
+      error: 'Step could not be run',
+      error_detail: error instanceof Error ? error.message : String(error),
       metadata: {
         provider: 'cli-entry',
         duration_ms: 0,

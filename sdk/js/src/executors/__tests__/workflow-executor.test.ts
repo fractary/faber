@@ -7,6 +7,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { execFileSync } from 'child_process';
 import { WorkflowExecutor } from '../workflow-executor.js';
 import type { WorkflowExecuteOptions, WorkflowExecuteResult } from '../workflow-executor.js';
 import { ExecutorRegistry } from '../registry.js';
@@ -302,10 +303,10 @@ describe('WorkflowExecutor run state', () => {
 
     const state = RunStateStore.load(planDir, runState.runId).state;
     expect(state.status).toBe('failed');
-    expect(state.error).toBe('executor crashed on implement');
+    expect(state.error).toBe('Step build:implement failed: Step executor threw an error');
     expect(state.phases.build.steps.implement).toMatchObject({
       status: 'failed',
-      error: 'executor crashed on implement',
+      error: 'Step executor threw an error',
     });
   });
 });
@@ -373,12 +374,16 @@ describe('WorkflowExecutor step verdicts', () => {
     expect(result.status).toBe('failed');
     expect(fake.stepIds).toEqual(['fetch-issue', 'implement']);
     const implement = result.phases.find((p) => p.phase === 'build')?.steps[0].result;
-    expect(implement).toMatchObject({ status: 'failure', error: 'implement: 2 tests failed' });
+    expect(implement).toMatchObject({
+      status: 'failure',
+      error: 'implement checks failed',
+      errors: ['implement: 2 tests failed'],
+    });
     expect(implement?.response?.message).toBe('implement checks failed');
     expect(runState.state.phases.build.steps.implement).toMatchObject({
       status: 'failed',
       result: 'failure',
-      error: 'implement: 2 tests failed',
+      error: 'implement checks failed',
     });
   });
 
@@ -647,6 +652,8 @@ describe('WorkflowExecutor retries and on_failure', () => {
 
   beforeEach(() => {
     planDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faber-retry-test-'));
+    // In a repository, a handler's context file stays in the run's folder, which is removed
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: planDir });
     workflow = makeWorkflow();
   });
 
@@ -694,7 +701,7 @@ describe('WorkflowExecutor retries and on_failure', () => {
     const state = runState.state;
     expect(state.status).toBe('failed');
     expect(state.error).toBe(
-      'Step evaluate:test failed after 2 attempts: test: 2 tests failed ' +
+      'Step evaluate:test failed after 2 attempts: test checks failed ' +
         '(on_failure is retry, but no retries left (max_retries 1))'
     );
     expect(state.phases.evaluate.steps.test).toMatchObject({ status: 'failed', attempts: 2 });
@@ -758,7 +765,7 @@ describe('WorkflowExecutor retries and on_failure', () => {
       step_id: 'implement',
       attempt: 1,
       status: 'failure',
-      error: 'implement: 2 tests failed',
+      error: 'implement checks failed',
       errors: ['implement: 2 tests failed'],
       retry_count: 0,
       max_retries: 0,
@@ -766,7 +773,7 @@ describe('WorkflowExecutor retries and on_failure', () => {
 
     const state = runState.state;
     expect(state.error).toBe(
-      "Step build:implement failed: implement: 2 tests failed (the on_failure handler's recovery plan is stop)"
+      "Step build:implement failed: implement checks failed (the on_failure handler's recovery plan is stop)"
     );
     expect(state.failure_recoveries).toEqual([
       expect.objectContaining({
@@ -833,7 +840,7 @@ describe('WorkflowExecutor retries and on_failure', () => {
     expect(result.status).toBe('failed');
     expect(fake.stepCalls).toEqual(['fetch-issue', 'implement']);
     expect(runState.state.status).toBe('failed');
-    expect(runState.state.error).toContain('the on_failure handler failed: could not run: handler crashed');
+    expect(runState.state.error).toContain('(the on_failure handler failed)');
     expect(runState.state.failure_recoveries?.[0]).toMatchObject({ handler_status: 'failure', action: 'stop' });
   });
 
@@ -895,6 +902,8 @@ describe('WorkflowExecutor spending cap', () => {
 
   beforeEach(() => {
     planDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faber-budget-test-'));
+    // In a repository, a handler's context file stays in the run's folder, which is removed
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: planDir });
     workflow = makeWorkflow();
   });
 

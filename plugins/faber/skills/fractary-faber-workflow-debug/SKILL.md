@@ -33,7 +33,7 @@ It proposes fixes and does not apply them. The step has failed, so the handler a
 | `--problem "<text>"` | No | `problem` (omit for automatic detection) |
 | `--phase <phase>` | No | `phase` |
 | `--step <step-id>` | No | `step` |
-| `--step-context-file <path>` | No | Read this JSON file and use its `run_id`, `work_id`, `phase`, `step_id` and `error` for any flag not given |
+| `--step-context-file <path>` | No | Read this JSON file and use its `run_id`, `work_id`, `phase`, `step_id` and `error` for any flag not given. `error_detail`, `errors` and `output`, when present, hold the text behind `error`: add them to the problem |
 | `--create-spec` | No | `create_spec: true` |
 
 Accepted for compatibility with existing workflows, with no effect:
@@ -50,7 +50,7 @@ Placeholders such as `{run_id}` or `{error}` are filled in by the orchestrator b
 
 <WORKFLOW>
 
-1. **Parse arguments.** Read the flags above from the arguments. If `--step-context-file` is given, read that JSON file and fill in any value the flags did not give. Flags win over the file.
+1. **Parse arguments.** Read the flags above from the arguments. If `--step-context-file` is given, read that JSON file and fill in any value the flags did not give. Flags win over the file. `error` alone can be as short as an exit code, so describe the problem with `error_detail`, `errors` and the end of `output` too.
 
 2. **Check the run ID.** If there is no run ID, return the failure response below and stop.
 

@@ -622,8 +622,8 @@ Apply this recovery plan?
 | Anything else | The run stops |
 
 - **Retries** are counted per phase against its `max_retries`: evaluate allows 3 unless the workflow sets it, other phases allow none unless they set it. The count is kept in the run's state, so a resumed run does not get new retries.
-- **Step context** is written to a JSON file passed to the command as `--step-context-file`. It holds the IDs, the error, the end of the step's output, and the retry count. `{work_id}`, `{run_id}`, `{phase}` and `{step_id}` are filled in, but `{error}` is not, so error text never becomes part of the command.
-- **Records:** each step's `attempts`, each phase's `retry_count`, and a `failure_recoveries` entry for every retry or stop decided by `retry` or a handler are saved in the run's state.
+- **Step context** is written to a JSON file passed to the command as `--step-context-file`. It holds the IDs, the `error`, the text behind it (`error_detail`, such as a command's stderr) and the listed `errors` when there are any, the end of the step's `output`, and the retry count. It holds output, so it is kept in the run's `detail/` folder, which is never committed, or in a temporary directory when that folder cannot be used. `{work_id}`, `{run_id}`, `{phase}` and `{step_id}` are filled in, but `{error}` is not, so error text never becomes part of the command.
+- **Records:** each step's `attempts`, each phase's `retry_count`, and a `failure_recoveries` entry for every retry or stop decided by `retry` or a handler are saved in the run's state. The state file is committed, so its errors and reasons quote no output: what the step printed, the errors it listed and what a failed handler said are in the run's `detail/` folder.
 
 `/fractary-faber-workflow-debug` returns a `stop` plan, so a step that names it diagnoses the failure and stops.
 

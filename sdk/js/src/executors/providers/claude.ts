@@ -116,7 +116,8 @@ export class ClaudeExecutor implements Executor {
         return {
           output: '',
           status: 'failure',
-          error: `Anthropic API error (${response.status}): ${errorBody}`,
+          error: `Anthropic API error (${response.status})`,
+          error_detail: errorBody,
           metadata: { provider: this.provider, model, duration_ms: Date.now() - startTime },
         };
       }
@@ -148,7 +149,8 @@ export class ClaudeExecutor implements Executor {
       return {
         output: '',
         status: 'failure',
-        error: `Claude executor error: ${error instanceof Error ? error.message : String(error)}`,
+        error: 'Claude executor error',
+        error_detail: error instanceof Error ? error.message : String(error),
         metadata: { provider: this.provider, model, duration_ms: Date.now() - startTime },
       };
     }

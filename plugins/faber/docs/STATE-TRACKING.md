@@ -41,6 +41,8 @@ This provides both **operational efficiency** (fast state queries) and **complet
 
 Where `run_id = {plan_id}-run-{run_suffix}`. This keeps state files alongside the plan.json in the same directory.
 
+The state file is meant to be committed, so a CLI run saves no step output in it. The output and the text of errors are in `{run_suffix}/detail/` beside it, which git ignores.
+
 ### Purpose
 - Track **current** workflow state
 - Enable **resume** capability

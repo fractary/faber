@@ -34,6 +34,7 @@ export interface RunStepState {
   attempts?: number;
   /** Result status reported by the step's executor */
   result?: 'success' | 'warning' | 'failure';
+  /** Why the step failed, without its output: the state file is committed */
   error?: string;
   /** Why the result did not come from a valid response block, e.g. `no_response_block` */
   reason?: string;
@@ -438,6 +439,11 @@ export class RunStateStore {
     }
     this.data.current_phase = phase;
     this.save();
+  }
+
+  /** Times the step has started in this run, across resumes */
+  stepAttempts(phase: string, stepId: string): number {
+    return this.data.phases[phase]?.steps[stepId]?.attempts ?? 0;
   }
 
   startStep(phase: string, stepId: string): void {

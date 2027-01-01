@@ -32,7 +32,7 @@ import type {
 import { resolveRuntimeConfig, PERMISSION_MODES } from './types.js';
 import { ExecutorRegistry } from './registry.js';
 import type { ExecutorWorkflow } from './plan-workflow.js';
-import { applyStepResponse, findResponseBlock } from './step-response.js';
+import { applyStepResponse, COMMAND_PROVIDER, findResponseBlock, listedErrors } from './step-response.js';
 import type { ClaudeAgentExecuteOptions } from './providers/claude-agent.js';
 import type {
   ResolvedPhase,
@@ -43,7 +43,7 @@ import type {
   WorkflowAutonomyConfig,
 } from '../workflow/resolver.js';
 import type { RunStateStore, RunStatus } from '../state/run-state.js';
-import { parseRunId } from '../paths.js';
+import { RunDetail } from '../state/run-detail.js';
 
 // ============================================================================
 // Types
@@ -53,6 +53,10 @@ import { parseRunId } from '../paths.js';
 const PHASE_ORDER = ['frame', 'architect', 'build', 'evaluate', 'release'] as const;
 /** Characters of a failed step's output passed to its on_failure handler */
 const HANDLER_OUTPUT_TAIL = 4000;
+/** The error of a step whose executor threw. The exception's message can hold output, so it goes to local detail. */
+const EXECUTOR_THREW = 'Step executor threw an error';
+/** Recovery plan actions, as RESULT-HANDLING.md documents them. Only these are named in the state file. */
+const RECOVERY_ACTIONS = ['goto_step', 'retry', 'stop'];
 /** Options for workflow execution */
 export interface WorkflowExecuteOptions {
   /** Work item ID */
@@ -132,7 +136,10 @@ export interface WorkflowExecuteOptions {
   onStepRetry?: (phase: string, step: WorkflowStep, attempt: number, reason: string) => void;
   /** Callback after a failed step's on_failure handler (a slash command) ran */
   onFailureHandler?: (phase: string, step: WorkflowStep, handler: string, result: ExecutorResult) => void;
-  /** Callback for a warning about how the run is configured, given before any step runs */
+  /**
+   * Callback for a warning: about how the run is configured, given before any
+   * step runs, or that the run's local detail is not saved
+   */
   onWarning?: (message: string) => void;
 }
 
@@ -166,7 +173,8 @@ interface FailedAttempt {
   cliOverrides?: Partial<StepRuntimeConfig>;
   options: WorkflowExecuteOptions;
   runId?: string;
-  statePath?: string;
+  /** The run's local detail, when it has run state */
+  detail?: RunDetail;
   /** What is left of the run's spending cap, when it has one */
   budgetLeftUsd?: number;
 }
@@ -206,7 +214,7 @@ export interface WorkflowExecuteResult {
   cost_usd?: number;
   /** The step the run stopped before, when its status is `awaiting_approval` */
   awaiting_approval?: ApprovalRequired;
-  /** Warnings about how the run was configured, such as steps that bypass permission checks */
+  /** Warnings, such as about steps that bypass permission checks or local detail that is not saved */
   warnings?: string[];
 }
 
@@ -284,12 +292,18 @@ export class WorkflowExecutor {
     // Permission modes: an unknown mode stops the run before any step runs,
     // and steps that bypass permission checks are reported once
     const warnings: string[] = [];
+    const warn = (message: string): void => {
+      warnings.push(message);
+      options.onWarning?.(message);
+    };
+    // Output and error text go to the run's local detail, never to its committed state file
+    const detail = runState && new RunDetail(runState, {
+      workingDirectory: options.workingDirectory || process.cwd(),
+      onWarning: warn,
+    });
     try {
       const bypassWarning = this.checkPermissionModes(workflow, options, cliOverrides);
-      if (bypassWarning) {
-        warnings.push(bypassWarning);
-        options.onWarning?.(bypassWarning);
-      }
+      if (bypassWarning) warn(bypassWarning);
     } catch (error) {
       runState?.finish(error instanceof Error ? error.message : String(error));
       throw error;
@@ -449,15 +463,16 @@ export class WorkflowExecutor {
           try {
             result = await this.dispatchStep(step, phaseName, workflow, attemptConfig, context);
           } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            runState?.finishStep(phaseName, step.id, { result: 'failure', error: message });
+            detail?.writeStepFile(phaseName, step.id, 'error.txt', error instanceof Error ? error.message : String(error));
+            runState?.finishStep(phaseName, step.id, { result: 'failure', error: EXECUTOR_THREW });
             runState?.finishPhase(phaseName);
-            runState?.finish(message);
+            runState?.finish(`Step ${phaseName}:${step.id} failed: ${EXECUTOR_THREW}`);
             throw error;
           }
           // The step's own FABER response block decides its status
           result = applyStepResponse(result, { requireResponse: step.role === 'validator' });
           spentUsd += result.metadata.cost_usd ?? 0;
+          if (detail) this.writeStepDetail(detail, phaseName, step.id, result);
           runState?.finishStep(phaseName, step.id, {
             result: result.status,
             error: result.error,
@@ -482,7 +497,7 @@ export class WorkflowExecutor {
             cliOverrides,
             options,
             runId,
-            statePath,
+            detail,
             budgetLeftUsd: budgetLeft(),
           });
           spentUsd += failure.handlerCostUsd ?? 0;
@@ -587,6 +602,14 @@ export class WorkflowExecutor {
         cost_usd: runState.state.cost_usd,
       }),
     };
+  }
+
+  /** Save what a step attempt printed, and the errors behind its failure, as local detail */
+  private writeStepDetail(detail: RunDetail, phaseName: string, stepId: string, result: ExecutorResult): void {
+    const write = (name: string, content: string): void => void detail.writeStepFile(phaseName, stepId, name, content);
+    if (result.metadata.provider === COMMAND_PROVIDER) write('output.txt', printedOutput(result));
+    if (result.errors?.length) write('errors.json', JSON.stringify(result.errors, null, 2) + '\n');
+    if (result.error_detail) write('error.txt', result.error_detail);
   }
 
   /**
@@ -756,7 +779,8 @@ export class WorkflowExecutor {
    *   again only when the command's recovery plan is `retry` with
    *   `requires_approval: false`, and the phase has retries left
    * Any other value stops the run. Retries are counted per phase, against its
-   * `max_retries`, across resumes of the run.
+   * `max_retries`, across resumes of the run. The reason is saved in the
+   * committed state file, so it quotes nothing the command wrote.
    */
   private async handleFailure(failed: FailedAttempt): Promise<FailureDecision> {
     const { step, phaseName, phase, workflow, attempt, retriesUsed, options } = failed;
@@ -791,18 +815,21 @@ export class WorkflowExecutor {
       const plan = isRecord(rawPlan) ? rawPlan : undefined;
       const action = typeof plan?.action === 'string' ? plan.action : undefined;
       if (handlerResult.status === 'failure') {
-        decision = { action: 'stop', reason: `the on_failure handler failed${handlerResult.error ? `: ${handlerResult.error}` : ''}` };
+        this.writeHandlerDetail(failed, [handlerResult.error, handlerResult.error_detail, ...(handlerResult.errors ?? [])]);
+        decision = { action: 'stop', reason: 'the on_failure handler failed' };
       } else if (action === 'retry' && plan?.requires_approval === false) {
         decision = retryLeft
           ? { action: 'retry', reason: `the on_failure handler asked for a retry, ${nextRetry}` }
           : { action: 'stop', reason: `the on_failure handler asked for a retry, but ${noRetries}` };
       } else if (action === 'retry') {
         decision = { action: 'stop', reason: 'the on_failure handler proposes a retry that needs a person\'s approval: resume the run to retry' };
+      } else if (!action) {
+        decision = { action: 'stop', reason: 'the on_failure handler returned no recovery plan' };
+      } else if (RECOVERY_ACTIONS.includes(action)) {
+        decision = { action: 'stop', reason: `the on_failure handler's recovery plan is ${action}` };
       } else {
-        decision = {
-          action: 'stop',
-          reason: action ? `the on_failure handler's recovery plan is ${action}` : 'the on_failure handler returned no recovery plan',
-        };
+        this.writeHandlerDetail(failed, [`Recovery plan action: ${action}`]);
+        decision = { action: 'stop', reason: "the on_failure handler's recovery plan has an action that is not supported" };
       }
     } else {
       decision = { action: 'stop', reason: `on_failure "${onFailure}" is not supported` };
@@ -825,10 +852,16 @@ export class WorkflowExecutor {
     return { ...decision, ...(handlerUsage.cost_usd !== undefined && { handlerCostUsd: handlerUsage.cost_usd }) };
   }
 
+  /** Save what a failed step's on_failure handler said, which the recovery's reason does not quote */
+  private writeHandlerDetail(failed: FailedAttempt, lines: Array<string | undefined>): void {
+    const text = lines.filter((line) => line).join('\n') + '\n';
+    failed.detail?.writeStepFile(failed.phaseName, failed.step.id, 'handler-error.txt', text);
+  }
+
   /**
    * Run a step's on_failure handler (a slash command) as a recovery step: a
    * fresh session with the phase's runtime settings. The failed step's context
-   * (IDs, error, the end of its output, retries) is written to a JSON file and
+   * (IDs, errors, the end of its output, retries) is written to a JSON file and
    * passed as `--step-context-file`, so the error reaches the handler as data,
    * not as part of its command. `{error}` in the command is not filled in.
    */
@@ -852,28 +885,22 @@ export class WorkflowExecutor {
       return {
         output: '',
         status: 'failure',
-        error: `could not run: ${error instanceof Error ? error.message : String(error)}`,
+        error: 'could not run',
+        error_detail: error instanceof Error ? error.message : String(error),
         metadata: { provider: 'on_failure', duration_ms: Date.now() - startTime },
       };
     }
   }
 
   /**
-   * Write the context of a failed step for its on_failure handler. It goes in
-   * the run's directory next to its state file (`{run_suffix}/`), or in a
-   * temporary directory when the execution has no run state.
+   * Write the context of a failed step for its on_failure handler. It holds
+   * output, so it goes in the step attempt's local detail, or in a temporary
+   * directory when the execution has no run state or its detail may not be written.
    * @returns The file's absolute path
    */
   private writeStepContext(failed: FailedAttempt, maxRetries: number): string {
-    const { step, phaseName, result, attempt, options, runId, statePath } = failed;
-    const suffix = runId ? parseRunId(runId)?.suffix : undefined;
-    const dir = statePath && suffix
-      ? path.join(path.dirname(statePath), suffix)
-      : fs.mkdtempSync(path.join(os.tmpdir(), 'faber-step-context-'));
-    fs.mkdirSync(dir, { recursive: true });
-
-    const rawErrors = findResponseBlock(result.output)?.errors;
-    const errors = Array.isArray(rawErrors) ? rawErrors.filter((e): e is string => typeof e === 'string') : [];
+    const { step, phaseName, result, attempt, options, runId, detail } = failed;
+    // A shell step's output may hold a response block too, which does not decide its status
     const stepContext = {
       work_id: options.workId,
       run_id: runId ?? null,
@@ -884,7 +911,8 @@ export class WorkflowExecutor {
       attempt,
       status: result.status,
       error: result.error ?? null,
-      ...(errors.length > 0 && { errors }),
+      ...(result.error_detail && { error_detail: result.error_detail }),
+      ...(result.errors ? { errors: result.errors } : listedErrors(findResponseBlock(result.output) ?? {})),
       ...(result.reason && { reason: result.reason }),
       output: result.output.slice(-HANDLER_OUTPUT_TAIL),
       retry_count: failed.retriesUsed,
@@ -892,9 +920,12 @@ export class WorkflowExecutor {
       timestamp: new Date().toISOString(),
     };
 
-    const safeStepId = step.id.replace(/[^A-Za-z0-9_.-]/g, '_');
-    const file = path.join(dir, `step-context-${phaseName}-${safeStepId}-${attempt}.json`);
-    fs.writeFileSync(file, JSON.stringify(stepContext, null, 2) + '\n', 'utf-8');
+    const content = JSON.stringify(stepContext, null, 2) + '\n';
+    const saved = detail?.writeStepFile(phaseName, step.id, 'step-context.json', content);
+    if (saved) return saved;
+
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'faber-step-context-')), 'step-context.json');
+    fs.writeFileSync(file, content, 'utf-8');
     return path.resolve(file);
   }
 
@@ -925,6 +956,12 @@ export class WorkflowExecutor {
         'stop',
     };
   }
+}
+
+/** All a shell step printed: stdout, then stderr. Empty when it printed nothing. */
+function printedOutput({ output, streams }: ExecutorResult): string {
+  if (!streams) return output;
+  return [streams.stdout, streams.stderr].filter(Boolean).join('\n--- stderr ---\n');
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

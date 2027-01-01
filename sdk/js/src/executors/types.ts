@@ -139,10 +139,29 @@ export interface ExecutorResult {
     };
     /** Cost of the session in USD (if the provider reports it) */
     cost_usd?: number;
+    /** Exit code of a shell command step */
+    exit_code?: number;
   };
 
-  /** Error message if status is 'failure' */
+  /**
+   * Why the step failed, if status is 'failure'. It is saved in the run's
+   * committed state file, so it holds no text from outside FABER's code, other
+   * than the step's own `message`, cut to 500 characters.
+   */
   error?: string;
+
+  /**
+   * Text that explains the failure and may hold output, such as a command's
+   * stderr, an API's response body or an exception's message. Never saved in a
+   * committed file.
+   */
+  error_detail?: string;
+
+  /** The errors a failed step or session listed. Never saved in a committed file. */
+  errors?: string[];
+
+  /** All that a shell command step printed. Never saved in a committed file. */
+  streams?: { stdout: string; stderr: string };
 
   /** The FABER response block the step returned, when it is valid (see step-response.ts) */
   response?: StepResponse;

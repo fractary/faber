@@ -119,17 +119,23 @@ export class ClaudeAgentExecutor implements Executor {
       return {
         output,
         status,
-        error: status === 'failure' ? `Command exited with code ${exitCode}: ${stderr || stdout}` : undefined,
+        streams: { stdout, stderr },
+        ...(status === 'failure' && {
+          error: `Command exited with code ${exitCode}`,
+          ...((stderr || stdout) && { error_detail: stderr || stdout }),
+        }),
         metadata: {
           provider: 'command',
           duration_ms: Date.now() - startTime,
+          exit_code: exitCode,
         },
       };
     } catch (error) {
       return {
         output: '',
         status: 'failure',
-        error: `Command execution error: ${error instanceof Error ? error.message : String(error)}`,
+        error: 'Command could not be started',
+        error_detail: error instanceof Error ? error.message : String(error),
         metadata: {
           provider: 'command',
           duration_ms: Date.now() - startTime,
@@ -252,11 +258,14 @@ export class ClaudeAgentExecutor implements Executor {
             else if (result != null) resultOutput = JSON.stringify(result);
           } else {
             // Error result (max_turns, max_budget, execution error)
-            const errors = resultMsg['errors'] as string[] | undefined;
+            const errors = Array.isArray(resultMsg['errors']) ? resultMsg['errors'].map(String) : [];
+            const subtype = String(resultMsg.subtype);
             return {
               output: '',
               status: 'failure',
-              error: `Agent SDK error (${String(resultMsg.subtype)}): ${(errors || []).join('; ')}`,
+              // Only a short code is quoted: the error is saved in a committed file
+              error: `Agent SDK error (${/^\w{1,64}$/.test(subtype) ? subtype : 'unknown'})`,
+              ...(errors.length > 0 && { errors }),
               metadata: {
                 provider: this.provider,
                 model,
@@ -309,7 +318,8 @@ export class ClaudeAgentExecutor implements Executor {
       return {
         output: '',
         status: 'failure',
-        error: `Claude Agent executor error: ${error instanceof Error ? error.message : String(error)}`,
+        error: 'Claude Agent executor error',
+        error_detail: error instanceof Error ? error.message : String(error),
         metadata: {
           provider: this.provider,
           model,

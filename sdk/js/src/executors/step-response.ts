@@ -15,7 +15,10 @@ import { z } from 'zod';
 import type { ExecutorResult } from './types.js';
 
 /** Provider name that shell command steps (`!` prefix) report */
-const COMMAND_PROVIDER = 'command';
+export const COMMAND_PROVIDER = 'command';
+
+/** Characters of a block's message that a step's error keeps: the schema's limit, also for a block that breaks it */
+const MESSAGE_LIMIT = 500;
 
 const RESPONSE_STATUSES = ['success', 'warning', 'failure'] as const;
 
@@ -23,7 +26,7 @@ const RESPONSE_STATUSES = ['success', 'warning', 'failure'] as const;
 export const StepResponseSchema = z
   .object({
     status: z.enum(RESPONSE_STATUSES),
-    message: z.string().min(1).max(500),
+    message: z.string().min(1).max(MESSAGE_LIMIT),
     details: z.record(z.unknown()).optional(),
     errors: z.array(z.string().min(1)).optional(),
     warnings: z.array(z.string().min(1)).optional(),
@@ -95,7 +98,7 @@ export function applyStepResponse(result: ExecutorResult, options: StepResponseO
       ...result,
       status: 'failure',
       reason: 'pending_input',
-      error: `Step is waiting for input, which a CLI run cannot provide${messageSuffix(block)}`,
+      ...failureText(block, 'Step is waiting for input, which a CLI run cannot provide'),
     };
   }
 
@@ -104,15 +107,25 @@ export function applyStepResponse(result: ExecutorResult, options: StepResponseO
     if (!options.requireResponse) {
       return { ...result, status: 'warning', reason };
     }
-    const found = block ? `a response block with invalid status "${String(block.status)}"` : 'no FABER response block';
-    return { ...result, status: 'failure', reason, error: `Validator step returned ${found}` };
+    if (!block) {
+      return { ...result, status: 'failure', reason, error: 'Validator step returned no FABER response block' };
+    }
+    return {
+      ...result,
+      status: 'failure',
+      reason,
+      error: 'Validator step returned a response block with an invalid status',
+      error_detail: `Status: ${JSON.stringify(block.status)}`,
+      ...listedErrors(block),
+    };
   }
 
   const parsed = StepResponseSchema.safeParse({ ...block, status });
   return {
     ...result,
     status,
-    error: status === 'failure' ? failureMessage(block) : undefined,
+    error: undefined,
+    ...(status === 'failure' && failureText(block)),
     ...(parsed.success
       ? { response: parsed.data }
       : { response_issues: parsed.error.issues.map((i) => `${i.path.join('.') || 'response'}: ${i.message}`) }),
@@ -123,14 +136,31 @@ function isResponseStatus(status: string | undefined): status is StepResponse['s
   return (RESPONSE_STATUSES as readonly string[]).includes(status ?? '');
 }
 
-function failureMessage(block: Record<string, unknown>): string {
-  const errors = Array.isArray(block.errors) ? block.errors.filter((e): e is string => typeof e === 'string') : [];
-  if (errors.length > 0) return errors.join('; ');
-  return typeof block.message === 'string' && block.message ? block.message : 'Step reported failure';
+/**
+ * What a failure block says: its message in `error`, after `prefix` if there is
+ * one, and the errors it lists beside it. A message that is cut is kept whole in
+ * `error_detail`.
+ */
+function failureText(
+  block: Record<string, unknown>,
+  prefix?: string,
+): Pick<ExecutorResult, 'error' | 'error_detail' | 'errors'> {
+  const message = typeof block.message === 'string' ? block.message : '';
+  // A cut must not leave half of a surrogate pair
+  const kept = message.length > MESSAGE_LIMIT
+    ? message.slice(0, MESSAGE_LIMIT).replace(/[\uD800-\uDBFF]$/, '')
+    : message;
+  return {
+    error: [prefix, kept].filter(Boolean).join(': ') || 'Step reported failure',
+    ...(kept !== message && { error_detail: message }),
+    ...listedErrors(block),
+  };
 }
 
-function messageSuffix(block: Record<string, unknown>): string {
-  return typeof block.message === 'string' && block.message ? `: ${block.message}` : '';
+/** The errors a response block lists */
+export function listedErrors(block: Record<string, unknown>): Pick<ExecutorResult, 'errors'> {
+  const errors = Array.isArray(block.errors) ? block.errors.filter((e): e is string => typeof e === 'string') : [];
+  return errors.length > 0 ? { errors } : {};
 }
 
 /** Index of the brace that closes the object opened at `start`, or -1 */

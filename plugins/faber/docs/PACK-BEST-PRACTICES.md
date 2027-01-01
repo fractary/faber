@@ -23,6 +23,7 @@ Most enforcement is in CLI runs. Milestone IDs such as A3, B3 or C1 refer to the
 | Every agent or model step ends its output with a FABER response block. `status` is `success`, `warning` or `failure`, and `message` is required. `errors` is required with `failure`, and `warnings` with `warning`. The block decides the step's result. | **Enforced** in CLI runs ([#235], [#243]). A step without a valid block is recorded as a warning (`no_response_block`). |
 | The block is the last JSON object with a `status` field in the output. Print nothing after it that has a `status` field. | **Enforced** in CLI runs: the last such object wins. |
 | A skill or command that delegates to a subagent ends with the subagent's block, verbatim. A prose summary in its place loses the result. | **Required** |
+| `message` holds no secret and no raw output. In CLI runs a failed step's `message` is saved in the run's state file, which is committed, cut to 500 characters. Its `errors` stay in the run's local detail. | **Required** |
 | Steps that judge work set `role: validator`. A validator without a valid block fails instead of warning. | **Enforced** in CLI runs ([#243]) |
 | No `pending_input` in unattended runs: a CLI run cannot answer it, so the step fails. Settle open questions in Frame, in the work item, or stop with `failure` and say what is needed. | **Enforced** in CLI runs ([#235]) |
 | `!` command steps are shell commands, judged by their exit code. `{work_id}`, `{run_id}`, `{phase}` and `{step_id}` are filled in before the command runs. | **Enforced** |
@@ -62,7 +63,7 @@ The block's schema is `config/schemas/skill-response.schema.json`, and [RESPONSE
 | Every `on_failure` handler exists. Core ships `/fractary-faber-workflow-debug`, which diagnoses the failure and stops the run. | **Required**. Core restored the handler ([#249]), and in CLI runs a handler that fails or cannot run stops the run ([#238]). A lint that rejects unknown handlers is planned (B3). |
 | Use `on_failure: retry` only for steps that are safe to repeat, and set `max_retries` on the phase. Evaluate allows 3 by default, other phases none. Retries are counted per phase and kept when a run is resumed. | **Enforced** in CLI runs ([#238]) |
 | No uncapped fix loops. `--auto-fix` has no effect today, and a skill must not loop on its own. | **Required**. A capped fix loop is planned (D2). |
-| Handlers get the step's error from the `--step-context-file` JSON, not from `{error}` in the command. | **Enforced** in CLI runs ([#238]) |
+| Handlers get the step's error from the `--step-context-file` JSON (`error`, `error_detail`, `errors` and the end of `output`), not from `{error}` in the command. | **Enforced** in CLI runs ([#238]) |
 
 Details: [RESULT-HANDLING.md](./RESULT-HANDLING.md).
 

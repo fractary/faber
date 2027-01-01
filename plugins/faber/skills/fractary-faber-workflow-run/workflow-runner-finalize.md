@@ -61,7 +61,7 @@ try {
 hasCleanupChanges = false
 try {
   Mark "Final cleanup commit & push" as in_progress
-  // Force-add state file (gitignored during active run; committed only at completion)
+  // Force-add state file (meant to be committed; -f in case the project ignores .fractary/)
   Run: git add -f "{statePath}" 2>/dev/null || true
   Run: git add .fractary/ 2>/dev/null || true
   Run: git add .claude/ 2>/dev/null || true

@@ -71,7 +71,8 @@ export class HttpExecutor implements Executor {
         return {
           output: '',
           status: 'failure',
-          error: `HTTP error (${response.status}) from ${baseUrl}: ${errorBody}`,
+          error: `HTTP error (${response.status})`,
+          error_detail: `from ${baseUrl}: ${errorBody}`,
           metadata: { provider: this.provider, duration_ms: Date.now() - startTime },
         };
       }
@@ -104,7 +105,8 @@ export class HttpExecutor implements Executor {
       return {
         output: '',
         status: 'failure',
-        error: `HTTP executor error: ${error instanceof Error ? error.message : String(error)}`,
+        error: 'HTTP executor error',
+        error_detail: error instanceof Error ? error.message : String(error),
         metadata: { provider: this.provider, duration_ms: Date.now() - startTime },
       };
     }

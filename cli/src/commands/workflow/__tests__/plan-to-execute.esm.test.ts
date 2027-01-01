@@ -78,4 +78,20 @@ describe('a plan from the plan builder, run by workflow-execute', () => {
     expect(exit.mock.calls).toEqual([[EXIT_AWAITING_APPROVAL]]);
     expect(fs.existsSync(path.join(root, 'shipped.txt'))).toBe(false);
   });
+
+  it("prints a failed step's output, which the state file does not hold", async () => {
+    const step = { id: 'compile', name: 'Compile', prompt: '!echo purple-walrus >&2; exit 3' };
+    const disabled = { enabled: false, steps: [] };
+    const phases = { frame: disabled, architect: disabled, build: { enabled: true, steps: [step] }, evaluate: disabled, release: disabled };
+    const planPath = getPlanPath('acme-widgets-8', root);
+    fs.mkdirSync(path.dirname(planPath), { recursive: true });
+    fs.writeFileSync(planPath, JSON.stringify({ id: 'acme-widgets-8', items: [{ work_id: '8' }], workflow: { id: 'one-step', phases } }));
+
+    await createWorkflowExecuteCommand().parseAsync([planPath], { from: 'user' });
+
+    const printed = jest.mocked(console.log).mock.calls.flat().join('\n');
+    expect(printed).toContain('error: Command exited with code 3: purple-walrus');
+    const stateFile = fs.readdirSync(path.dirname(planPath)).find((name) => name.startsWith('state-')) ?? '';
+    expect(fs.readFileSync(path.join(path.dirname(planPath), stateFile), 'utf-8')).not.toContain('purple-walrus');
+  });
 });

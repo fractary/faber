@@ -870,10 +870,10 @@ export function createWorkflowExecuteCommand(): Command {
                 console.log(chalk.gray(`  ⏭ ${step.id} (${reason})`));
               }
             },
-            onFailureHandler: (_phase: string, step: { id: string }, handler: string, handlerResult: { status: string; error?: string }) => {
+            onFailureHandler: (_phase: string, step: { id: string }, handler: string, handlerResult: FailureText & { status: string }) => {
               if (!options.json) {
                 const command = handler.trim().split(/\s+/)[0];
-                const error = handlerResult.error ? `: ${handlerResult.error}` : '';
+                const error = handlerResult.error ? `: ${failureText(handlerResult)}` : '';
                 console.log(chalk.gray(`    on_failure ${command} for ${step.id}: ${handlerResult.status}${error}`));
               }
             },
@@ -920,7 +920,7 @@ export function createWorkflowExecuteCommand(): Command {
                   console.log(chalk.gray(`    cost: $${stepResult.metadata.cost_usd.toFixed(4)}`));
                 }
                 if (stepResult.error) {
-                  console.log(chalk.red(`    error: ${stepResult.error}`));
+                  console.log(chalk.red(`    error: ${failureText(stepResult)}`));
                 }
                 if (stepResult.reason) {
                   console.log(chalk.gray(`    reason: ${stepResult.reason}`));
@@ -983,6 +983,18 @@ export function createWorkflowExecuteCommand(): Command {
 }
 
 // Helper functions
+
+/** What a step or handler result says about its failure */
+interface FailureText {
+  error?: string;
+  error_detail?: string;
+  errors?: string[];
+}
+
+/** The whole failure text, for a person to read. The run's state file keeps only `error`. */
+function failureText(result: FailureText): string {
+  return [result.error, result.error_detail, result.errors?.join('; ')].filter(Boolean).join(': ');
+}
 
 function printRunState(state: RunState, verbose?: boolean): void {
   console.log(chalk.bold(`Run: ${state.run_id}`));
