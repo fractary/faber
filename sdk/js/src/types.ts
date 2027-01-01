@@ -725,6 +725,7 @@ export interface FaberConfig {
  *   runs:
  *     path: .fractary/faber/runs
  *     approver_name: true
+ *     detail_archive: run-detail
  * ```
  */
 export interface FaberPluginConfig {
@@ -744,6 +745,11 @@ export interface FaberPluginConfig {
      * a step (default: true). The name is a label, not proof
      */
     approver_name?: boolean;
+    /**
+     * Name of the entry under `file.handlers` that a run's local detail is archived to
+     * at each stop (default: none, and detail stays on the machine)
+     */
+    detail_archive?: string;
   };
   changelog?: {
     /** Path for the project-level changelog file */

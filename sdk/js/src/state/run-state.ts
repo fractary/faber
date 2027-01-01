@@ -21,10 +21,11 @@ import * as path from 'path';
 import { RUN_ID_MARKER, STEP_ID_FORM, assertPlanId, findInvalidStepIds, parseRunId } from '../paths.js';
 import { getSdkVersion } from '../version.js';
 import { RunEventLog, WORKFLOW_ID_FORM, handlerId, isEventPhase, runEventError, workflowIdForEvent } from './run-events.js';
-import { RUN_FACT_FIELDS, writableLoaded, writableRunFacts, writableStepFacts, writableUser } from './run-facts.js';
+import { RUN_FACT_FIELDS, writableArchiveStop, writableLoaded, writableRunFacts, writableStepFacts, writableUser } from './run-facts.js';
 import type { RunFactField, RunFacts, RunStepFacts, RunStepLoaded } from './run-facts.js';
 import type {
   RunApprovalReason,
+  RunArchiveReason,
   RunErrorCode,
   RunEventInput,
   RunEventMetadata,
@@ -101,6 +102,17 @@ export interface RunStepGiven {
   context_files: RunContextFile[] | null;
 }
 
+/** Whether the local detail of a step's attempt is in storage, as the run's last stop left it */
+export interface RunStepDetail {
+  /** True when the attempt has detail and all of it is in storage */
+  archived: boolean;
+  /**
+   * The storage's name in the project's config, never its address. Null when the config names none, or not in this form
+   * @pattern ^[a-z0-9][a-z0-9_-]{0,63}$
+   */
+  storage: string | null;
+}
+
 /** Persisted state of one step */
 export interface RunStepState {
   status: RunStepStatus;
@@ -148,6 +160,8 @@ export interface RunStepState {
    * @pattern ^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$
    */
   approved_by?: string;
+  /** Where the detail of the latest attempt is. Absent from the attempt's start until the run stops */
+  detail?: RunStepDetail;
 }
 
 /** Token counts of one or more sessions */
@@ -273,6 +287,26 @@ export interface RunPlanInfo {
    * is recorded as skipped, matching how the workflow executor treats it.
    */
   phases: Record<string, { enabled?: boolean; steps?: ReadonlyArray<{ id: string }> }>;
+}
+
+/** A step attempt that a stop handled, and whether all of its detail is in storage */
+export interface RunArchivedAttempt {
+  phase: string;
+  step: string;
+  attempt: number;
+  archived: boolean;
+}
+
+/** What one stop of a run sent to storage */
+export interface RunDetailArchiveStop {
+  /** The storage's name in the project's config. Null when it names none, or not in the form */
+  storage: string | null;
+  /** Whether the run has detail and all of it is in storage now */
+  archived: boolean;
+  /** Number of files sent at this stop */
+  files: number;
+  /** The attempts that ran since the last stop, and earlier ones with files to send. Absent when no storage is configured */
+  attempts?: RunArchivedAttempt[];
 }
 
 /** Outcome of an executed step */
@@ -767,6 +801,7 @@ export class RunStateStore {
     delete step.duration_ms;
     // The facts are those of this attempt
     for (const fact of STEP_FACTS) delete step[fact];
+    delete step.detail;
     Object.assign(step, written);
     this.data.current_phase = phase;
     this.data.current_step_id = `${phase}:${stepId}`;
@@ -899,6 +934,37 @@ export class RunStateStore {
   /** Record a warning in the event log: what it is about, and the number of steps it is about, if it has one */
   recordWarning(code: RunWarningCode, steps?: number): void {
     this.emit({ type: 'warning', metadata: { code, steps } }, this.timestamp());
+  }
+
+  /**
+   * Record what a stop of the run archived: in the state, for the latest attempt of every
+   * step, and in the log, on the last line of the stop. A warning with `reason` comes before it.
+   * @param isArchived - Whether all detail of an attempt is in storage. Undefined when it has
+   *   none on this machine, or nobody looked: what an earlier stop archived then stays so
+   */
+  recordDetailArchive(
+    stop: RunDetailArchiveStop,
+    isArchived: (phase: string, stepId: string, attempt: number) => boolean | undefined,
+    reason?: RunArchiveReason
+  ): void {
+    for (const [phase, { steps }] of Object.entries(this.data.phases)) {
+      for (const [id, step] of Object.entries(steps ?? {})) {
+        if (!step.attempts) continue;
+        const archived = isArchived(phase, id, step.attempts);
+        const before = step.detail;
+        const stays = before?.archived === true && !archived && (archived === undefined || before.storage !== stop.storage);
+        if (!stays) step.detail = { archived: archived === true, storage: stop.storage };
+      }
+    }
+    const leftOut = leftOutFields();
+    const written = writableArchiveStop(stop, leftOut.add);
+    try {
+      this.save();
+    } finally {
+      if (reason) this.emit({ type: 'warning', metadata: { code: 'detail_not_archived', reason } });
+      this.warnLeftOut(leftOut.fields);
+      this.emit({ type: 'checkpoint', metadata: { detail_archive: written } });
+    }
   }
 
   /** Warn about the fields whose value was left out, each once. The warning names the first step it happened on */

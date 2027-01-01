@@ -1,9 +1,12 @@
 /**
  * Local Files Backend for FABER Event Gateway
  *
- * Stores events as individual JSON files in the run's events directory.
+ * Stores what a session reports as notes: one JSON file each, in the run's local
+ * detail, which git never carries. Reads the events that older sessions, and the
+ * plugin's scripts, left in the run's events directory.
  * Uses atomic file operations for concurrent access safety.
  */
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
@@ -15,6 +18,54 @@ const MAX_RETRIES = 10;
 const RETRY_DELAY_MS = 50;
 /** Source of the events that the runner's code writes (sdk/js/src/state/run-events.ts) */
 const RUNNER_SOURCE = "runner";
+const NOT_IGNORED = "git did not confirm that the run's detail/notes/ folder is ignored, and a note in it could be committed";
+/**
+ * Variables that name a repository. Git sets some of them for what it starts, such
+ * as a hook, and they would make it answer for another repository than the folder's.
+ * The SDK has the same list (sdk/js/src/state/run-detail.ts)
+ */
+const GIT_LOCATION_VARIABLES = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+];
+/**
+ * Whether git ignores every one of these files of a folder. No answer (no
+ * repository, no git) counts as no
+ */
+function isIgnored(dir, names) {
+    const env = { ...process.env };
+    for (const variable of GIT_LOCATION_VARIABLES)
+        delete env[variable];
+    const { status, stdout } = spawnSync("git", ["check-ignore", "--", ...names], {
+        cwd: dir,
+        env,
+        encoding: "utf-8",
+        stdio: ["ignore", "pipe", "ignore"],
+    });
+    if (status !== 0)
+        return false;
+    const ignored = new Set(stdout.split("\n"));
+    return names.every((name) => ignored.has(name));
+}
+/** Take away the folders that were made for a note, unless something else is in them by now */
+function removeCreated(detailDir, notesDir, created) {
+    try {
+        fs.rmdirSync(notesDir);
+        if (path.resolve(created) !== path.resolve(detailDir))
+            return;
+        if (fs.readdirSync(detailDir).some((name) => name !== ".gitignore"))
+            return;
+        fs.rmSync(path.join(detailDir, ".gitignore"), { force: true });
+        fs.rmdirSync(detailDir);
+    }
+    catch {
+        // Folders that stay hold nothing of the note
+    }
+}
 /**
  * Error result factories for type-safe error handling
  */
@@ -97,7 +148,7 @@ export class LocalFilesBackend {
         return runDir;
     }
     /**
-     * Get the events directory for a run
+     * Get the events directory for a run. It is only read
      */
     getEventsDir(runId) {
         return path.join(this.getRunDir(runId), "events");
@@ -115,17 +166,18 @@ export class LocalFilesBackend {
         return new Promise((resolve) => setTimeout(resolve, ms));
     }
     /**
-     * Get next event ID atomically using atomic rename pattern
+     * Get the number of the next note atomically using atomic rename pattern
      *
      * This approach is more reliable than file locking:
      * 1. Read current ID
      * 2. Write new ID to temp file with random suffix
      * 3. Atomically rename temp file to target
      * 4. If rename fails due to race, retry with exponential backoff
+     *
+     * A number that a note in the folder has is not given again.
      */
-    async getNextEventId(runId) {
-        const eventsDir = this.getEventsDir(runId);
-        const nextIdFile = path.join(eventsDir, ".next-id");
+    async getNextNoteId(notesDir) {
+        const nextIdFile = path.join(notesDir, ".next-id");
         for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
             try {
                 // Read current ID
@@ -133,6 +185,11 @@ export class LocalFilesBackend {
                 if (fs.existsSync(nextIdFile)) {
                     const content = fs.readFileSync(nextIdFile, "utf-8").trim();
                     currentId = parseInt(content, 10) || 1;
+                }
+                for (const name of fs.readdirSync(notesDir)) {
+                    const taken = Number(/^(\d+)-.*\.json$/.exec(name)?.[1] ?? 0);
+                    if (taken >= currentId)
+                        currentId = taken + 1;
                 }
                 const nextId = currentId + 1;
                 // Write to temp file with unique suffix
@@ -172,39 +229,35 @@ export class LocalFilesBackend {
         throw new Error(`Failed to acquire event ID after ${MAX_RETRIES} attempts`);
     }
     /**
-     * Update state.json atomically - CRITICAL operation
-     * Throws on failure to ensure state consistency
+     * Make the folder of a run's notes, in its local detail, and confirm that git
+     * ignores what is written there. Like the runner's detail (run-detail.ts of the
+     * SDK), a note can hold anything, and a commit step may stage everything.
+     * @returns The real path of the folder
+     * @throws Error if git does not confirm it. What was made for the note is then gone
      */
-    updateState(runDir, eventId, timestamp) {
-        const stateFile = path.join(runDir, "state.json");
-        if (!fs.existsSync(stateFile)) {
-            // Plan-based layouts store state at the parent level, not inside the run subdirectory.
-            // Skip state update rather than failing -- the event file was already written successfully.
-            return;
-        }
-        const state = JSON.parse(fs.readFileSync(stateFile, "utf-8"));
-        state.last_event_id = eventId;
-        state.updated_at = timestamp;
-        // Write to temp file first
-        const tempFile = `${stateFile}.${crypto.randomBytes(8).toString("hex")}`;
-        fs.writeFileSync(tempFile, JSON.stringify(state, null, 2));
-        // Atomic rename
+    openNotesDir(runDir) {
+        const detailDir = path.join(fs.realpathSync(runDir), "detail");
+        const notesDir = path.join(detailDir, "notes");
+        const created = fs.mkdirSync(notesDir, { recursive: true });
         try {
-            fs.renameSync(tempFile, stateFile);
+            const ignoreFile = path.join(detailDir, ".gitignore");
+            if (!fs.existsSync(ignoreFile))
+                fs.writeFileSync(ignoreFile, "*\n");
+            const realDir = fs.realpathSync(notesDir);
+            // The counter, and the file that replaces it
+            if (isIgnored(realDir, [".next-id", ".next-id.0"]))
+                return realDir;
+            throw new Error(NOT_IGNORED);
         }
         catch (err) {
-            // Cleanup temp file
-            try {
-                fs.unlinkSync(tempFile);
-            }
-            catch {
-                // Ignore cleanup errors
-            }
-            throw new Error(`Failed to update state file: ${err.message}`);
+            if (created)
+                removeCreated(detailDir, notesDir, created);
+            throw err;
         }
     }
     /**
-     * Emit a workflow event
+     * Keep what a session reports as a note of the run. It is in the session's words,
+     * so it is no fact, decides no status, and is not written where git could carry it
      */
     async emitEvent(eventData) {
         const { run_id } = eventData;
@@ -232,13 +285,15 @@ export class LocalFilesBackend {
         if (!fs.existsSync(runDir)) {
             return createEmitEventError(run_id, eventData.type, `Run directory not found: ${runDir}`);
         }
-        // Get next event ID atomically
+        // Get the folder and the note's number in it
+        let notesDir;
         let eventId;
         try {
-            eventId = await this.getNextEventId(run_id);
+            notesDir = this.openNotesDir(runDir);
+            eventId = await this.getNextNoteId(notesDir);
         }
         catch (err) {
-            return createEmitEventError(run_id, eventData.type, `Failed to get event ID: ${err.message}`);
+            return createEmitEventError(run_id, eventData.type, `Note not written: ${err.message}`);
         }
         const timestamp = this.getTimestamp();
         // Build complete event
@@ -258,17 +313,16 @@ export class LocalFilesBackend {
             ...(eventData.artifacts && { artifacts: eventData.artifacts }),
             ...(eventData.error && { error: eventData.error }),
         };
-        // Write event file
-        const eventsDir = this.getEventsDir(run_id);
-        const eventFilename = `${String(eventId).padStart(3, "0")}-${eventData.type}.json`;
-        const eventPath = path.join(eventsDir, eventFilename);
-        fs.writeFileSync(eventPath, JSON.stringify(event, null, 2));
-        // Update state.json - CRITICAL: throws on failure
+        // Write the note
+        const noteName = `${String(eventId).padStart(3, "0")}-${eventData.type}.json`;
+        const notePath = path.join(notesDir, noteName);
         try {
-            this.updateState(runDir, eventId, timestamp);
+            if (!isIgnored(notesDir, [noteName]))
+                throw new Error(NOT_IGNORED);
+            fs.writeFileSync(notePath, JSON.stringify(event, null, 2), { flag: "wx" });
         }
         catch (err) {
-            return createEmitEventError(run_id, eventData.type, `Event written but state update failed: ${err.message}`);
+            return createEmitEventError(run_id, eventData.type, `Note not written: ${err.message}`);
         }
         return {
             status: "success",
@@ -277,7 +331,7 @@ export class LocalFilesBackend {
             type: eventData.type,
             run_id,
             timestamp,
-            event_path: eventPath,
+            event_path: notePath,
         };
     }
     /**

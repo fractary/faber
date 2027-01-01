@@ -190,7 +190,22 @@
           "exit_code": { "type": "integer" },
           "cost_usd": { "type": "number", "minimum": 0 },
           "tokens_used": { "$ref": "#/definitions/tokens" },
-          "reason": { "type": "string" },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "on_failure_retry",
+              "handler_asked_retry",
+              "config_not_readable",
+              "source_name_form",
+              "source_not_found",
+              "source_not_usable",
+              "local_source_not_ignored",
+              "local_source_in_detail",
+              "read_failed",
+              "write_failed",
+              "timeout"
+            ]
+          },
           "handler": { "type": "string" },
           "handler_cost_usd": { "type": "number", "minimum": 0 },
           "handler_tokens_used": { "$ref": "#/definitions/tokens" },
@@ -198,7 +213,18 @@
           "run_status": { "type": "string" },
           "steps_completed": { "type": "integer", "minimum": 0 },
           "failure_recoveries": { "type": "integer", "minimum": 0 },
-          "code": { "type": "string" },
+          "code": {
+            "type": "string",
+            "enum": [
+              "detail_not_ignored",
+              "detail_not_written",
+              "transcript_not_written",
+              "detail_not_archived",
+              "permissions_bypassed",
+              "events_not_written",
+              "fact_not_written"
+            ]
+          },
           "steps": { "type": "integer", "minimum": 0 },
           "field": {
             "type": "string",
@@ -224,15 +250,67 @@
               "loaded.plugins.version",
               "loaded.plugins.commit",
               "loaded.skills",
-              "user"
+              "user",
+              "detail_archive.attempts"
             ]
+          },
+          "detail_archive": {
+            "type": "object",
+            "required": ["storage", "archived", "files"],
+            "additionalProperties": false,
+            "properties": {
+              "storage": { "type": ["string", "null"], "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
+              "archived": { "type": "boolean" },
+              "files": { "type": "integer", "minimum": 0 },
+              "attempts": {
+                "type": "array",
+                "maxItems": 500,
+                "items": {
+                  "type": "object",
+                  "required": ["phase", "step", "attempt", "archived"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "phase": { "type": "string", "enum": ["frame", "architect", "build", "evaluate", "release"] },
+                    "step": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+                    "attempt": { "type": "integer", "minimum": 1 },
+                    "archived": { "type": "boolean" }
+                  }
+                }
+              }
+            }
           }
         }
       }
     },
     "if": { "properties": { "type": { "const": "approval_granted" } } },
     "then": { "properties": { "user": { "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$" } } },
-    "else": { "properties": { "user": false } }
+    "else": { "properties": { "user": false } },
+    "allOf": [
+      {
+        "if": { "properties": { "type": { "const": "checkpoint" } } },
+        "else": { "properties": { "metadata": { "type": "object", "properties": { "detail_archive": false } } } }
+      },
+      {
+        "if": {
+          "required": ["metadata"],
+          "properties": {
+            "metadata": { "type": "object", "required": ["code"], "properties": { "code": { "const": "detail_not_archived" } } }
+          }
+        },
+        "then": {
+          "properties": {
+            "metadata": {
+              "type": "object",
+              "required": ["reason"],
+              "properties": { "reason": { "enum": ["config_not_readable", "source_name_form", "source_not_found", "source_not_usable", "local_source_not_ignored", "local_source_in_detail", "read_failed", "write_failed", "timeout"] } }
+            }
+          }
+        },
+        "else": {
+          "properties": { "metadata": { "type": "object", "properties": { "reason": { "enum": ["on_failure_retry", "handler_asked_retry"] } } } }
+        }
+      }
+    ]
   },
   "definitions": {
     "version": { "type": ["string", "null"], "pattern": "^[0-9]{1,6}(\\.[0-9]{1,6}){1,3}([-+][0-9A-Za-z.+-]{1,40})?$" },

@@ -36,8 +36,9 @@ import {
   getPlanRoot,
   findProjectRoot,
   mayNameApprover,
+  readDetailArchive,
 } from '@fractary/faber';
-import type { RunState } from '@fractary/faber';
+import type { RunDetailArchiveOutcome, RunState } from '@fractary/faber';
 import { parsePositiveInteger } from '../../utils/validation.js';
 import { getCliVersion } from '../../lib/version.js';
 
@@ -873,6 +874,7 @@ export function createWorkflowExecuteCommand(): Command {
         }
 
         // Execute
+        let archiveTimedOut = false;
         const result = await executor.execute(
           { ...toExecutorWorkflow(plan.workflow), executor: workflowExecutor, inheritance_chain: plan.workflow.inheritance_chain },
           {
@@ -889,6 +891,13 @@ export function createWorkflowExecuteCommand(): Command {
             cliHarness: options.harness as any,
             cliModel: options.model,
             runState,
+            detailArchive: readDetailArchive(workingDirectory),
+            onDetailArchive: (outcome: RunDetailArchiveOutcome) => {
+              archiveTimedOut = outcome.reason === 'timeout';
+              if (!options.json) {
+                console.log((outcome.reason ? chalk.yellow : chalk.gray)(`  Detail: ${archiveText(outcome)}`));
+              }
+            },
             approvedSteps: options.approve ? [options.approve] : undefined,
             approvedBy: options.approve ? approverName(workingDirectory) : undefined,
             onApprovalRequired: (phase: string, step: { id: string }, reason: string) => {
@@ -1004,6 +1013,10 @@ export function createWorkflowExecuteCommand(): Command {
           // Distinct exit code: stopped before a step until a person approves it
           process.exit(EXIT_AWAITING_APPROVAL);
         }
+        if (archiveTimedOut) {
+          // A request that storage never answered would keep this process running
+          process.exit(0);
+        }
       } catch (error) {
         if (runState && !options.json) {
           console.error(chalk.cyan(`To resume: fractary-faber workflow-execute ${planPath} --resume ${runState.runId}`));
@@ -1026,6 +1039,14 @@ function approverName(planRoot: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** What a stop archived, for a person to read. Only here does it have the text of an error, which can name a folder */
+function archiveText({ storage, archived, files, reason, error }: RunDetailArchiveOutcome): string {
+  const sent = `${files} ${files === 1 ? 'file' : 'files'} sent`;
+  if (archived) return `archived to ${storage} (${sent})`;
+  if (reason) return `not archived${storage ? ` to ${storage}` : ''}: ${reason} (${sent})${error ? `: ${error}` : ''}`;
+  return storage ? `none to archive to ${storage}` : 'not archived, only on this machine (faber.runs.detail_archive is not set)';
 }
 
 /** What a step or handler result says about its failure */

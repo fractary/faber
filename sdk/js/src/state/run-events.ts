@@ -25,7 +25,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { RunFactField, RunFacts, RunStepFacts, RunStepLoaded } from './run-facts.js';
-import type { RunStatus, RunTokens, RunWriter } from './run-state.js';
+import type { RunDetailArchiveStop, RunStatus, RunTokens, RunWriter } from './run-state.js';
 import type { FaberPhase } from '../types.js';
 
 /** `source` of every line the runner writes. Only such lines count as facts */
@@ -69,12 +69,37 @@ export type RunRetryReason = 'on_failure_retry' | 'handler_asked_retry';
 /** Why a step needs approval, named after the workflow setting that asks for it */
 export type RunApprovalReason = 'require_approval_for' | 'phase_require_approval' | 'pause_before_release';
 
+/** Why detail of a run is not in the storage that the project names */
+export type RunArchiveReason =
+  /** The project's config is there and cannot be read, so it may name a storage */
+  | 'config_not_readable'
+  /** The name is not in the form that the record allows */
+  | 'source_name_form'
+  /** The config has no storage of that name */
+  | 'source_not_found'
+  /** Its settings make no storage that can hold detail */
+  | 'source_not_usable'
+  /** It is a folder in a git work tree, and git does not confirm that it is ignored */
+  | 'local_source_not_ignored'
+  /** It is a folder in the detail it would hold */
+  | 'local_source_in_detail'
+  /** A file of the detail could not be read */
+  | 'read_failed'
+  /** Storage did not take a file */
+  | 'write_failed'
+  /** The time for a stop's archive was over */
+  | 'timeout';
+
 /** What a warning is about */
 export type RunWarningCode =
   /** Step output is not saved: git did not confirm that its folder is ignored */
   | 'detail_not_ignored'
   /** Step output is not saved: its folder could not be written */
   | 'detail_not_written'
+  /** An agent step's transcript lacks its end: a line could not be added to it */
+  | 'transcript_not_written'
+  /** Detail is not in the storage that the project names. `reason` says why */
+  | 'detail_not_archived'
   /** Steps run with `bypassPermissions`. `steps` counts them */
   | 'permissions_bypassed'
   /** Lines before this one can be missing: the event log could not be written for a time */
@@ -136,8 +161,8 @@ export interface RunEventMetadata extends RunFacts, Partial<RunStepFacts> {
   exit_code?: number;
   cost_usd?: number;
   tokens_used?: RunTokens;
-  /** Why the step runs again */
-  reason?: RunRetryReason;
+  /** Why the step runs again, or why detail is not archived */
+  reason?: RunRetryReason | RunArchiveReason;
   /** The on_failure handler that ran: its command without arguments, or `unknown` when that is no plain name */
   handler?: string;
   handler_cost_usd?: number;
@@ -155,6 +180,8 @@ export interface RunEventMetadata extends RunFacts, Partial<RunStepFacts> {
   steps?: number;
   /** The field that `fact_not_written` is about */
   field?: RunFactField;
+  /** What a stop sent to storage. On the last line of every stop, a `checkpoint`, and on no other */
+  detail_archive?: RunDetailArchiveStop;
 }
 
 /** One line of a run's events.jsonl, as the runner writes it */
