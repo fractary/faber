@@ -15,7 +15,9 @@
  *
  * The only other text is names: of a phase, a step, an on_failure handler and the
  * workflow. They are the workflow's own, as the state file has them. A step's ID
- * is written as it is, because a reader finds the step in the state file by it.
+ * is written as it is, because a reader finds the step in the state file by it. A
+ * new run is refused when one is not in the form of STEP_ID_PATTERN (paths.ts), but
+ * a run from before that check is resumed with the IDs it has.
  */
 
 import * as fs from 'fs';
@@ -179,10 +181,16 @@ export function isEventPhase(phase: string): boolean {
   return Object.prototype.hasOwnProperty.call(PHASES, phase);
 }
 
+/** What workflowIdForEvent asks for, in words for an error message */
+export const WORKFLOW_ID_FORM =
+  'A workflow ID starts with a lower-case letter and holds only lower-case letters, digits and hyphens, ' +
+  'such as widgets-default or plugin@marketplace:widgets-default, and at most 200 characters';
+
 /**
  * A workflow's ID for an event, or null when it is not in the form that
  * workflow.schema.json asks for, alone or as `plugin@marketplace:workflow`.
- * Nothing else checks that form, so a plan can hold any text there.
+ * A new run is refused when its workflow's ID is not in this form. A run from
+ * before that check can hold any text there.
  */
 export function workflowIdForEvent(id: string | null | undefined): string | null {
   const isId = typeof id === 'string' && id.length <= 200

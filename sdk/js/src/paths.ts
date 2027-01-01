@@ -65,6 +65,38 @@ export function assertPlanId(planId: string): void {
 }
 
 /**
+ * Step ID format, as plugins/faber/config/workflow.schema.json asks for it. Step
+ * IDs are written into the committed run record as they are, so free text must not
+ * pass. The event schema repeats it (`step` of a runner line).
+ */
+export const STEP_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
+
+/** What STEP_ID_PATTERN asks for, in words for an error message */
+export const STEP_ID_FORM =
+  'A step ID starts with a lower-case letter and holds only lower-case letters, digits and hyphens, such as run-tests';
+
+/**
+ * Find the steps whose ID is not in the format of STEP_ID_PATTERN, in every phase.
+ * @returns The place of each, such as `step 2 of phase build`. An error's message can
+ *   reach a file, so no place quotes the ID, nor a phase's name that is free text
+ */
+export function findInvalidStepIds(
+  phases: Record<string, { steps?: ReadonlyArray<{ id: string }> }>
+): string[] {
+  return Object.entries(phases).flatMap(([name, phase], p) => {
+    const phaseName = STEP_ID_PATTERN.test(name) ? name : `number ${p + 1}`;
+    return (phase.steps ?? []).flatMap((step, s) =>
+      isStepId(step.id) ? [] : [`step ${s + 1} of phase ${phaseName}`]
+    );
+  });
+}
+
+/** Whether a value is a step ID in the format of STEP_ID_PATTERN */
+export function isStepId(id: unknown): boolean {
+  return typeof id === 'string' && STEP_ID_PATTERN.test(id);
+}
+
+/**
  * Run suffix format: UTC timestamp `YYYY-MM-DDTHH-MM-SSZ`, optionally followed
  * by `-N` when two runs of the same plan start in the same second
  */

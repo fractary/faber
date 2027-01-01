@@ -25,5 +25,6 @@ export {
   WorkflowNotFoundError,
   CircularInheritanceError,
   DuplicateStepIdError,
+  InvalidStepIdError,
   InvalidWorkflowError,
 } from './resolver.js';

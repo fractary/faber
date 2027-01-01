@@ -24,6 +24,10 @@ import {
   WorkflowExecutor,
   toExecutorWorkflow,
   PLAN_ID_PATTERN,
+  STEP_ID_FORM,
+  WORKFLOW_ID_FORM,
+  findInvalidStepIds,
+  workflowIdForEvent,
   RunStateStore,
   parseRunId,
   getRunsDir,
@@ -753,6 +757,19 @@ export function createWorkflowExecuteCommand(): Command {
             `Plan ID "${planId}" cannot name a run: it may hold only lower-case letters and digits, in parts joined by single hyphens, such as acme-widgets-7. ` +
             `Set "id" in ${resolvedPath} to an ID of that form, or make the plan again with workflow-plan`
           );
+        }
+        // Nor may free text get into the record through a step's or the workflow's ID. The ID is not
+        // quoted: it can be any text
+        if (!options.resume) {
+          const remedy = 'in its workflow file, and make the plan again with workflow-plan --force-new';
+          const invalidSteps = findInvalidStepIds(plan.workflow.phases);
+          if (invalidSteps.length > 0) {
+            throw new Error(`The ID of ${invalidSteps.join(', ')} cannot be in a run's record. ${STEP_ID_FORM}. Change the ID ${remedy}`);
+          }
+          const workflowId = plan.workflow.id ?? null;
+          if (workflowId !== null && workflowIdForEvent(workflowId) === null) {
+            throw new Error(`The workflow's ID cannot be in a run's record. ${WORKFLOW_ID_FORM}. Change "id" ${remedy}`);
+          }
         }
         const branch = plan.items?.[0]?.branch?.name;
         // Steps run in the root the plan belongs to: the worktree, or the project

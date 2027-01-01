@@ -18,9 +18,9 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { RUN_ID_MARKER, assertPlanId, parseRunId } from '../paths.js';
+import { RUN_ID_MARKER, STEP_ID_FORM, assertPlanId, findInvalidStepIds, parseRunId } from '../paths.js';
 import { getSdkVersion } from '../version.js';
-import { RunEventLog, handlerId, isEventPhase, runEventError, workflowIdForEvent } from './run-events.js';
+import { RunEventLog, WORKFLOW_ID_FORM, handlerId, isEventPhase, runEventError, workflowIdForEvent } from './run-events.js';
 import type {
   RunApprovalReason,
   RunErrorCode,
@@ -327,10 +327,19 @@ export class RunStateStore {
 
   /**
    * Start a new run of the plan whose plan.json is in `planDir`.
-   * @throws Error if the plan's ID is not in FABER's form: readers of the record rely on it
+   * @throws Error if the plan's ID is not in FABER's form: readers of the record rely on it.
+   *   Also if a step's or the workflow's ID is not: the record is committed, and must hold
+   *   no free text. A run that exists is loaded under the IDs it has
    */
   static create(planDir: string, plan: RunPlanInfo, options: RunStateStoreOptions = {}): RunStateStore {
     assertPlanId(plan.planId);
+    const invalidSteps = findInvalidStepIds(plan.phases);
+    if (invalidSteps.length > 0) {
+      throw new Error(`Invalid step ID format: ${invalidSteps.join(', ')}. ${STEP_ID_FORM}`);
+    }
+    if (plan.workflowId != null && workflowIdForEvent(plan.workflowId) === null) {
+      throw new Error(`Invalid workflow ID format. ${WORKFLOW_ID_FORM}`);
+    }
     const now = options.now ?? ((): Date => new Date());
     const startedAt = now();
     const baseId = `${plan.planId}${RUN_ID_MARKER}${formatRunSuffix(startedAt)}`;
