@@ -724,6 +724,7 @@ export interface FaberConfig {
  *     autonomy: guarded
  *   runs:
  *     path: .fractary/faber/runs
+ *     approver_name: true
  * ```
  */
 export interface FaberPluginConfig {
@@ -738,6 +739,11 @@ export interface FaberPluginConfig {
   runs?: {
     /** Directory for all run artifacts (state, logs, manifests) */
     path?: string;
+    /**
+     * Whether a run's committed record names the operating-system user who approved
+     * a step (default: true). The name is a label, not proof
+     */
+    approver_name?: boolean;
   };
   changelog?: {
     /** Path for the project-level changelog file */

@@ -280,7 +280,7 @@ Sizes as in the hardening plan: **S** ≤ 1 day, **M** 2–4 days, **L** 1–2 w
 | H1.7 | Save points, close-out and liveness (§1.7): the run's ref, `runs fetch`, resume on another machine | A first test proves that the code host in use accepts, keeps and returns a ref outside branches and tags. After a run ends and its worktree is removed, `runs show` still gives its final status. After a run ends and its machine is deleted, a fresh clone on another machine gives its final status after `runs fetch`. A run stopped after step 3 on one machine continues at step 4 on another. A second runner on the same run is refused. A killed run is listed as interrupted | L |
 | H1.8 | Sink list in config | `runs events --follow` delivers every event once, in order; a listed sink appears in `runs list --json` by name and kind | S |
 
-**What is built (2027-01-01).** Four milestones are on `main`, in the order of §11.2. No version was changed and nothing was published.
+**What is built (2027-01-01).** Five milestones are on `main`, in the order of §11.2. No version was changed and nothing was published.
 
 | ID | State | Pull request | Notes |
 |---|---|---|---|
@@ -288,7 +288,7 @@ Sizes as in the hardening plan: **S** ≤ 1 day, **M** 2–4 days, **L** 1–2 w
 | H1.5 | First part built. Second part not started | #289 | Closes F8 and F21, and corrects the documents of F13 that are in this repository. Transcripts, notes and the archive wait for question 2 of §9 |
 | H1.1 | Built | #290 | Schemas and fixtures are in `records/`. The state schema is generated from the SDK's `RunRecord` type. The plugin's state schema is a copy of it, and the plugin's second plan schema is deleted (F6) |
 | H1.2 | Built | #291 | `records/README.md` lists the types, fields and codes of a runner line |
-| H1.3 | Not started | | Next in the order of §11.2 |
+| H1.3 | Built | #295 | `records/README.md` lists every fact and its form. Question 8 of §9 is answered: the approver's name is in the record unless `faber.runs.approver_name` is `false`. The basis of a cost (question 6) is not in it. What a session reports that it loaded is on the attempt's end line, as `loaded`. The skill a step used is not named when its prompt is prose; that needs the transcripts of H1.5's second part. `runs show` is H1.6, so the acceptance was checked in the state file and the event log |
 | H1.6 | Not started | | Waits for the reader package |
 | H1.7 | Not started | | |
 | H1.8 | Not started | | |
@@ -447,7 +447,7 @@ This section is for the person or the session that builds from this spec. It add
 | 8 | H1.6, then the reader's half of H1.7 | One, when the reader is ready |
 | 9 | H1.8 | One |
 
-- **Steps 1 to 4 are built** (§1.9, "What is built"). The next is step 5, H1.3.
+- **Steps 1 to 5 are built** (§1.9, "What is built"). The next is step 6, the second part of H1.5, after question 2.
 - **One branch and one pull request per milestone,** in this repository's conventions: a feature branch from `main`, Conventional Commits, one concern per pull request (`CONTRIBUTING.md`).
 - **The real test of H1.7** pushes a ref under `refs/faber/runs/` to a throwaway repository on the code host, lists it, fetches it into a fresh clone, tries a push that is not a fast-forward, and tries the push with the kind of token a machine will have. It also notes whether branch protection or a ruleset touched the ref. The test ref is deleted afterwards.
 - **Before H1.2 exists,** a warning has no event to go to. It goes to the caller through the executor's warning callback (`sdk/js/src/executors/workflow-executor.ts:134-135`).

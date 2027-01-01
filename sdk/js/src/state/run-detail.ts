@@ -30,16 +30,24 @@ export interface RunDetailOptions {
   onWarning?: (message: string, code: RunWarningCode) => void;
 }
 
-/** Variables that name a repository, which git sets for a hook and the programs it starts */
-const GIT_LOCATION_VARIABLES = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'];
+/** Variables that name a repository or its parts, which git sets for a hook and the programs it starts */
+const GIT_LOCATION_VARIABLES = [
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+];
+
+/**
+ * The environment for a question to git about the repository a folder is in. The
+ * variables it lacks would make git answer for the repository they name, or find none.
+ */
+export function gitEnvironment(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const variable of GIT_LOCATION_VARIABLES) delete env[variable];
+  return env;
+}
 
 /** Whether git ignores the file `name` in `dir`. No answer (no repository, no git) counts as no. */
 function isIgnored(dir: string, name: string): boolean {
-  // The question is about the repository the folder is in. These variables would
-  // make git answer for the one they name, or find none.
-  const env = { ...process.env };
-  for (const variable of GIT_LOCATION_VARIABLES) delete env[variable];
-  return spawnSync('git', ['check-ignore', '-q', '--', name], { cwd: dir, env, stdio: 'ignore' }).status === 0;
+  return spawnSync('git', ['check-ignore', '-q', '--', name], { cwd: dir, env: gitEnvironment(), stdio: 'ignore' }).status === 0;
 }
 
 /**

@@ -9,6 +9,7 @@
  * fractary-faber-workflow-run skill, not the CLI.
  */
 
+import os from 'os';
 import { Command } from 'commander';
 import chalk from 'chalk';
 import {
@@ -34,9 +35,11 @@ import {
   getStatePath,
   getPlanRoot,
   findProjectRoot,
+  mayNameApprover,
 } from '@fractary/faber';
 import type { RunState } from '@fractary/faber';
 import { parsePositiveInteger } from '../../utils/validation.js';
+import { getCliVersion } from '../../lib/version.js';
 
 /**
  * Create the run-inspect command
@@ -871,7 +874,7 @@ export function createWorkflowExecuteCommand(): Command {
 
         // Execute
         const result = await executor.execute(
-          { ...toExecutorWorkflow(plan.workflow), executor: workflowExecutor },
+          { ...toExecutorWorkflow(plan.workflow), executor: workflowExecutor, inheritance_chain: plan.workflow.inheritance_chain },
           {
             workId,
             issue: issue ? { number: issue.number, title: issue.title, body: '' } : undefined,
@@ -881,10 +884,13 @@ export function createWorkflowExecuteCommand(): Command {
             planId,
             planPath: resolvedPath,
             branch,
+            cliVersion: getCliVersion(),
+            plannedWorkflow: toExecutorWorkflow(plan.workflow),
             cliHarness: options.harness as any,
             cliModel: options.model,
             runState,
             approvedSteps: options.approve ? [options.approve] : undefined,
+            approvedBy: options.approve ? approverName(workingDirectory) : undefined,
             onApprovalRequired: (phase: string, step: { id: string }, reason: string) => {
               if (!options.json) {
                 console.log(chalk.yellow(`  ⏸ ${phase}:${step.id} needs approval: ${reason}`));
@@ -1008,6 +1014,19 @@ export function createWorkflowExecuteCommand(): Command {
 }
 
 // Helper functions
+
+/**
+ * The operating-system user who runs this command, for the run's committed record.
+ * Undefined when the project's `faber.runs.approver_name` is false, when its config
+ * cannot be read, so that it may say so, and when the system has no name for the user.
+ */
+function approverName(planRoot: string): string | undefined {
+  try {
+    return mayNameApprover(planRoot, process.cwd()) ? os.userInfo().username : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** What a step or handler result says about its failure */
 interface FailureText {

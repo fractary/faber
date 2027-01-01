@@ -16,19 +16,31 @@
  */
 
 import { spawn } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
 import type {
   Executor,
   ExecutorResult,
   ExecutionContext,
+  SessionDescription,
   StepExecutorConfig,
   StepRuntimeConfig,
   StepPromptContext,
 } from '../types.js';
 import { buildSystemPrompt, DEFAULT_PERMISSION_MODE } from '../types.js';
+import { loadedFacts } from '../facts.js';
 
 const DEFAULT_MODEL = 'claude-sonnet-5';
 const DEFAULT_MAX_TURNS = 25;
 const COMMAND_PREFIX = '!';
+
+/** The settings sources of every session */
+const SETTING_SOURCES = ['project'];
+/**
+ * The files that the Agent SDK's documentation says a session loads for the source
+ * `project`. A session can load more that it does not name, such as rules and skills
+ */
+const PROJECT_FILES = ['CLAUDE.md', path.join('.claude', 'settings.json')];
 
 /** Loads the Claude Agent SDK module: `() => import('@anthropic-ai/claude-agent-sdk')` */
 export type AgentSdkLoader = () => Promise<unknown>;
@@ -47,6 +59,12 @@ export function setAgentSdkLoader(loader: AgentSdkLoader | undefined): void {
   agentSdkLoader = loader;
 }
 
+/** Whether a prompt runs as a shell command: it starts with `!`, and no space follows */
+export function isShellPrompt(prompt: string): boolean {
+  const trimmed = prompt.trim();
+  return trimmed.startsWith(COMMAND_PREFIX) && trimmed.length > 1 && trimmed[1] !== ' ';
+}
+
 /**
  * Extended execution parameters for ClaudeAgentExecutor.
  *
@@ -58,6 +76,13 @@ export function setAgentSdkLoader(loader: AgentSdkLoader | undefined): void {
 export interface ClaudeAgentExecuteOptions {
   runtimeConfig?: StepRuntimeConfig;
   promptContext?: StepPromptContext;
+  /** ID for the step's session, a UUID that no session had before */
+  sessionId?: string;
+}
+
+/** The model a step's session is asked to use */
+function sessionModel(context: ClaudeAgentExecuteOptions, config: StepExecutorConfig): string {
+  return context.runtimeConfig?.model || config.model || DEFAULT_MODEL;
 }
 
 export class ClaudeAgentExecutor implements Executor {
@@ -69,16 +94,30 @@ export class ClaudeAgentExecutor implements Executor {
     config: StepExecutorConfig,
   ): Promise<ExecutorResult> {
     const startTime = Date.now();
-    const trimmedPrompt = prompt.trim();
 
     // Detect ! prefix — run as direct shell command
-    if (trimmedPrompt.startsWith(COMMAND_PREFIX) && trimmedPrompt.length > 1 && trimmedPrompt[1] !== ' ') {
-      const command = trimmedPrompt.slice(COMMAND_PREFIX.length);
+    if (isShellPrompt(prompt)) {
+      const command = prompt.trim().slice(COMMAND_PREFIX.length);
       return this.executeCommand(command, context, startTime);
     }
 
     // Agentic execution via Claude Agent SDK
     return this.executeAgent(prompt, context, config, startTime);
+  }
+
+  describeSession(context: ExecutionContext & ClaudeAgentExecuteOptions, config: StepExecutorConfig): SessionDescription {
+    const settings = context.runtimeConfig?.settings;
+    const inRoot = (file: string): string => path.resolve(context.workingDirectory, file);
+    const files = [
+      ...PROJECT_FILES.map(inRoot).filter((file) => fs.existsSync(file)).map((file) => ({ file })),
+      ...(settings ? [{ file: inRoot(settings), name: 'run_settings' as const }] : []),
+    ];
+    return {
+      model: sessionModel(context, config),
+      acceptsSessionId: true,
+      // With no file to name, a session can still load some
+      ...(files.length > 0 && { files }),
+    };
   }
 
   async validate(config: StepExecutorConfig): Promise<{ valid: boolean; error?: string }> {
@@ -188,12 +227,15 @@ export class ClaudeAgentExecutor implements Executor {
     const runtimeConfig = extendedContext.runtimeConfig || {};
     const promptContext = extendedContext.promptContext;
 
-    const model = runtimeConfig.model || config.model || DEFAULT_MODEL;
+    const model = sessionModel(extendedContext, config);
     const maxTurns = runtimeConfig.maxTurns || DEFAULT_MAX_TURNS;
     const permissionMode = runtimeConfig.permissionMode ?? DEFAULT_PERMISSION_MODE;
 
     // Build hierarchical system prompt
     const composedPrompt = promptContext ? buildSystemPrompt(promptContext) : undefined;
+
+    // What the session reports at its start that it loaded, for the run's record
+    let started: Pick<ExecutorResult, 'loaded' | 'facts_not_written'> | undefined;
 
     try {
       const { query } = await this.loadAgentSdk();
@@ -217,8 +259,7 @@ export class ClaudeAgentExecutor implements Executor {
             : undefined,
 
           // Load project skills and CLAUDE.md
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          settingSources: ['project'] as string[],
+          settingSources: SETTING_SOURCES,
 
           // Full Claude Code tool preset
           tools: { type: 'preset' as const, preset: 'claude_code' as const },
@@ -231,6 +272,7 @@ export class ClaudeAgentExecutor implements Executor {
           ...(runtimeConfig.plugins && runtimeConfig.plugins.length > 0 && {
             plugins: runtimeConfig.plugins.map((dir) => ({ type: 'local' as const, path: dir })),
           }),
+          ...(extendedContext.sessionId && { sessionId: extendedContext.sessionId }),
           ...(runtimeConfig.settings && { settings: runtimeConfig.settings }),
 
           // A CLI run has no one to answer a permission prompt, so a tool call
@@ -241,6 +283,15 @@ export class ClaudeAgentExecutor implements Executor {
           ...(permissionMode === 'bypassPermissions' && { allowDangerouslySkipPermissions: true }),
         },
       })) {
+        if (!started && message.type === 'system' && message.subtype === 'init') {
+          const facts = loadedFacts(message);
+          if (facts) {
+            started = {
+              loaded: facts.loaded,
+              ...(facts.notWritten.length > 0 && { facts_not_written: facts.notWritten }),
+            };
+          }
+        }
         if (message.type === 'result') {
           const resultMsg = message;
           // A failed session costs money too, so usage and cost are read
@@ -266,6 +317,7 @@ export class ClaudeAgentExecutor implements Executor {
               // Only a short code is quoted: the error is saved in a committed file
               error: `Agent SDK error (${/^\w{1,64}$/.test(subtype) ? subtype : 'unknown'})`,
               ...(errors.length > 0 && { errors }),
+              ...started,
               metadata: {
                 provider: this.provider,
                 model,
@@ -283,6 +335,7 @@ export class ClaudeAgentExecutor implements Executor {
       return {
         output: resultOutput,
         status: 'success',
+        ...started,
         metadata: {
           provider: this.provider,
           model,
@@ -320,6 +373,7 @@ export class ClaudeAgentExecutor implements Executor {
         status: 'failure',
         error: 'Claude Agent executor error',
         error_detail: error instanceof Error ? error.message : String(error),
+        ...started,
         metadata: {
           provider: this.provider,
           model,

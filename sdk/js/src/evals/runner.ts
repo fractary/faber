@@ -11,6 +11,7 @@ import * as path from 'path';
 import { ExecutorRegistry } from '../executors/registry.js';
 import { WorkflowExecutor } from '../executors/workflow-executor.js';
 import type { WorkflowExecuteResult } from '../executors/workflow-executor.js';
+import { toExecutorWorkflow } from '../executors/plan-workflow.js';
 import { RunStateStore } from '../state/run-state.js';
 import type { RunState } from '../state/run-state.js';
 import { WorkflowResolver } from '../workflow/resolver.js';
@@ -46,6 +47,8 @@ export interface EvalRunOptions {
   outputDir?: string;
   /** Keep the trials' workspaces instead of deleting them */
   keepWorkspaces?: boolean;
+  /** Version of the CLI for the trials' run records, when it is the caller */
+  cliVersion?: string;
   onTrialStart?: (task: EvalTask, trial: number) => void;
   onTrialEnd?: (result: EvalTrialResult) => void;
   onWarning?: (message: string) => void;
@@ -128,6 +131,7 @@ async function runTrial(
           defaults: runWorkflow.defaults,
           phase_defaults: runWorkflow.phase_defaults,
           autonomy: runWorkflow.autonomy,
+          inheritance_chain: runWorkflow.inheritance_chain,
         },
         {
           workId,
@@ -137,6 +141,8 @@ async function runTrial(
           planId: plan.planId,
           planPath: plan.planPath,
           branch: trialWs.branch,
+          cliVersion: options.cliVersion,
+          plannedWorkflow: toExecutorWorkflow(runWorkflow),
           runState: state,
           plugins: task.plugins,
           settings: task.settings,

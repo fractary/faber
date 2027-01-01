@@ -16,6 +16,7 @@
  * ```
  */
 
+import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -31,8 +32,10 @@ import type {
 } from './types.js';
 import { resolveRuntimeConfig, PERMISSION_MODES } from './types.js';
 import { ExecutorRegistry } from './registry.js';
+import { found, givenFacts, pluginFacts, workflowHash } from './facts.js';
 import type { ExecutorWorkflow } from './plan-workflow.js';
 import { applyStepResponse, COMMAND_PROVIDER, findResponseBlock, listedErrors } from './step-response.js';
+import { isShellPrompt } from './providers/claude-agent.js';
 import type { ClaudeAgentExecuteOptions } from './providers/claude-agent.js';
 import type {
   ResolvedPhase,
@@ -42,7 +45,8 @@ import type {
   StepResultHandling,
   WorkflowAutonomyConfig,
 } from '../workflow/resolver.js';
-import type { RunStateStore, RunStatus } from '../state/run-state.js';
+import type { RunHarness, RunStateStore, RunStatus } from '../state/run-state.js';
+import type { RunStepFacts } from '../state/run-facts.js';
 import type { RunApprovalReason, RunErrorCode, RunWarningCode } from '../state/run-events.js';
 import { RunDetail } from '../state/run-detail.js';
 
@@ -91,6 +95,13 @@ export interface WorkflowExecuteOptions {
   statePath?: string;
   /** Git branch name */
   branch?: string;
+  /** Version of the CLI for the run's record, when it is the caller */
+  cliVersion?: string;
+  /**
+   * The workflow as planned, before this invocation's options changed it. The run's
+   * record has its hash, and nothing else reads it (default: the workflow that runs)
+   */
+  plannedWorkflow?: ExecutorWorkflow;
 
   /** CLI-level harness override (applies to all steps) */
   cliHarness?: HarnessType;
@@ -130,6 +141,11 @@ export interface WorkflowExecuteOptions {
    * status `awaiting_approval`.
    */
   approvedSteps?: string[];
+  /**
+   * Who gave that approval, for the run's committed record: the operating-system
+   * user of this invocation. Leave it out to record no name. It is a label, not proof
+   */
+  approvedBy?: string;
   /** Callback when the run stops before a step that needs approval */
   onApprovalRequired?: (phase: string, step: WorkflowStep, reason: string) => void;
 
@@ -249,6 +265,17 @@ export interface StepExecuteResult {
 // Workflow Executor
 // ============================================================================
 
+/**
+ * What a step runs in, by the executor that runs it, for the run's record. A
+ * configured harness that has no executor yet runs in another one (`harnessToExecutor`)
+ */
+const EXECUTOR_HARNESSES: ReadonlyMap<string, RunHarness> = new Map([
+  ['claude-agent', 'claude-code'],
+  ['claude', 'api'],
+  ['openai', 'api'],
+  ['openai-compatible', 'api'],
+]);
+
 export class WorkflowExecutor {
   constructor(private registry: ExecutorRegistry) {}
 
@@ -264,9 +291,12 @@ export class WorkflowExecutor {
    * 2. If step has `harness` (directly or via cascade) → use harness-mapped executor
    * 3. If step has legacy `executor` config → use ExecutorRegistry
    * 4. Default → 'claude-agent' executor (Agent SDK)
+   *
+   * @param workflow - The workflow's fields that the executor reads. A resolved
+   *   workflow's `inheritance_chain` is for the run's record only
    */
   async execute(
-    workflow: ExecutorWorkflow,
+    workflow: ExecutorWorkflow & { inheritance_chain?: string[] },
     options: WorkflowExecuteOptions,
   ): Promise<WorkflowExecuteResult> {
     const startTime = Date.now();
@@ -284,6 +314,7 @@ export class WorkflowExecutor {
     const retriesUsed = new Map<string, number>();
     const runState = options.runState;
     const runId = options.runId ?? runState?.runId;
+    const workingDirectory = options.workingDirectory || process.cwd();
     const statePath = options.statePath ?? runState?.statePath;
 
     // Build CLI overrides for runtime config resolution
@@ -312,7 +343,15 @@ export class WorkflowExecutor {
     // The log writes its own warning about this, once it can be written again
     runState?.onEventWriteFailure(() =>
       report("The run's event log (events.jsonl) could not be written, so events are missing from it"));
-    runState?.begin();
+    runState?.onFactNotWritten((field) =>
+      report(`The run's record lacks a value of ${field}: it is not in the form that the record allows`));
+    runState?.begin({
+      cli_version: options.cliVersion,
+      // A harness can load others, from the project's settings: with none to name here, they are not known
+      plugins: pluginFacts(plugins, workingDirectory),
+      inheritance_chain: workflow.inheritance_chain,
+      workflow_hash: workflowHash(options.plannedWorkflow ?? workflow),
+    });
     // Output and error text go to the run's local detail, never to its committed state file
     const detail = runState && new RunDetail(runState, {
       workingDirectory: options.workingDirectory || process.cwd(),
@@ -407,7 +446,7 @@ export class WorkflowExecutor {
             options.onApprovalRequired?.(phaseName, step, reason);
             break;
           }
-          runState?.approveStep(phaseName, step.id);
+          runState?.approveStep(phaseName, step.id, options.approvedBy);
         }
         phaseEntered = true;
 
@@ -476,9 +515,11 @@ export class WorkflowExecutor {
             break;
           }
           attempt++;
-          runState?.startStep(phaseName, step.id);
           const attemptConfig = withinBudget(runtimeConfig, left);
           context.runtimeConfig = attemptConfig;
+          const facts = this.stepFacts(step, phaseName, workflow, attemptConfig, context);
+          context.sessionId = facts.session_id;
+          runState?.startStep(phaseName, step.id, facts);
           const attemptStartTime = Date.now();
           try {
             result = await this.dispatchStep(step, phaseName, workflow, attemptConfig, context);
@@ -507,6 +548,8 @@ export class WorkflowExecutor {
             tokens_used: result.metadata.tokens_used,
             decided_by: result.decided_by,
             exit_code: result.metadata.exit_code,
+            loaded: result.loaded,
+            facts_not_written: result.facts_not_written,
           });
           options.onStepComplete?.(phaseName, step, result);
 
@@ -640,14 +683,39 @@ export class WorkflowExecutor {
     if (result.error_detail) write('error.txt', result.error_detail);
   }
 
+  /** What is known of a step attempt before it runs: what runs it, and what it is given */
+  private stepFacts(
+    step: WorkflowStep,
+    phaseName: string,
+    workflow: {
+      executor?: StepExecutorConfig;
+      phase_executors?: Partial<Record<string, StepExecutorConfig>>;
+    },
+    runtimeConfig: StepRuntimeConfig,
+    context: ExecutionContext & ClaudeAgentExecuteOptions,
+  ): RunStepFacts {
+    const role = step.role === 'validator' ? 'validator' : 'maker';
+    // An executor that is not registered ends the step when it is dispatched, not here
+    const config = found(() => this.routeStep(step, phaseName, workflow, runtimeConfig));
+    const provider = config?.provider ?? null;
+    if (provider === 'claude-agent' && found(() => isShellPrompt(step.prompt))) {
+      return { role, kind: 'shell', provider: COMMAND_PROVIDER };
+    }
+    const session = found(() => config && this.registry.get(config.provider).describeSession?.(context, config));
+    return {
+      role,
+      kind: 'agent',
+      harness: provider === null ? null : EXECUTOR_HARNESSES.get(provider) ?? null,
+      provider,
+      model: session?.model,
+      // A new session for every attempt: an ID cannot be used twice
+      ...(session?.acceptsSessionId && { session_id: randomUUID() }),
+      given: givenFacts(step.prompt, context.workingDirectory, runtimeConfig.plugins, session?.files),
+    };
+  }
+
   /**
    * Route a step to its executor and run it.
-   *
-   * Routing priority:
-   * 1. If step prompt starts with `!` → direct shell command (via claude-agent executor)
-   * 2. If step has `harness` (directly or via cascade) → use harness-mapped executor
-   * 3. If step has legacy `executor` config → use ExecutorRegistry
-   * 4. Default → 'claude-agent' executor (Agent SDK)
    */
   private dispatchStep(
     step: WorkflowStep,
@@ -659,6 +727,28 @@ export class WorkflowExecutor {
     runtimeConfig: StepRuntimeConfig,
     context: ExecutionContext & ClaudeAgentExecuteOptions,
   ): Promise<ExecutorResult> {
+    const config = this.routeStep(step, phaseName, workflow, runtimeConfig);
+    return this.registry.get(config.provider).execute(step.prompt, context, config);
+  }
+
+  /**
+   * Find the executor of a step, by its name in the registry, and its config.
+   *
+   * Routing priority:
+   * 1. If step prompt starts with `!` → direct shell command (via claude-agent executor)
+   * 2. If step has `harness` (directly or via cascade) → use harness-mapped executor
+   * 3. If step has legacy `executor` config → use ExecutorRegistry
+   * 4. Default → 'claude-agent' executor (Agent SDK)
+   */
+  private routeStep(
+    step: WorkflowStep,
+    phaseName: string,
+    workflow: {
+      executor?: StepExecutorConfig;
+      phase_executors?: Partial<Record<string, StepExecutorConfig>>;
+    },
+    runtimeConfig: StepRuntimeConfig,
+  ): StepExecutorConfig {
     // Determine execution path
     const isCommand = step.prompt.trim().startsWith('!');
     const hasHarness = runtimeConfig.harness != null;
@@ -668,9 +758,7 @@ export class WorkflowExecutor {
       // Harness-based routing (new path)
       // Commands (! prefix) always go to claude-agent executor which handles them
       // Other steps route based on harness type
-      const executorName = this.harnessToExecutor(runtimeConfig.harness || 'claude-code');
-      const executor = this.registry.get(executorName);
-      return executor.execute(step.prompt, context, { provider: executorName });
+      return { provider: this.harnessToExecutor(runtimeConfig.harness || 'claude-code') };
     } else if (hasLegacyExecutor) {
       // Legacy executor-based routing
       const resolved = this.registry.resolveForStep(
@@ -679,17 +767,10 @@ export class WorkflowExecutor {
         workflow.executor,
         workflow.phase_executors,
       );
-      if (resolved) {
-        return resolved.executor.execute(step.prompt, context, resolved.config);
-      } else {
-        const claudeAgent = this.registry.get('claude-agent');
-        return claudeAgent.execute(step.prompt, context, { provider: 'claude-agent' });
-      }
+      return resolved?.config ?? { provider: 'claude-agent' };
     } else {
       // No routing config — use default executor (claude-agent for full agentic)
-      const executorName = this.harnessToExecutor(runtimeConfig.harness || 'claude-code');
-      const executor = this.registry.get(executorName);
-      return executor.execute(step.prompt, context, { provider: executorName });
+      return { provider: this.harnessToExecutor(runtimeConfig.harness || 'claude-code') };
     }
   }
 
@@ -901,7 +982,8 @@ export class WorkflowExecutor {
         resolveRuntimeConfig(undefined, failed.phaseDefaults, failed.workflow.defaults, failed.cliOverrides),
         failed.budgetLeftUsd,
       );
-      const context = { ...failed.context, stepName: handlerStep.name, runtimeConfig };
+      // The step's session had its ID already, so the handler's session gets one of its own
+      const context = { ...failed.context, stepName: handlerStep.name, runtimeConfig, sessionId: undefined };
       const result = await this.dispatchStep(handlerStep, failed.phaseName, failed.workflow, runtimeConfig, context);
       return applyStepResponse(result);
     } catch (error) {

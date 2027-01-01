@@ -23,6 +23,13 @@ export type {
   RunApprovalWait,
   RunFailureRecovery,
   RunTokens,
+  RunStepRole,
+  RunStepKind,
+  RunHarness,
+  RunHash,
+  RunStepGiven,
+  RunGivenCommand,
+  RunContextFile,
 } from './run-state.js';
 export type {
   RunEvent,
@@ -35,8 +42,10 @@ export type {
   RunRetryReason,
   RunStepDecidedBy,
 } from './run-events.js';
+export type { RunFactField, RunFacts, RunPlugin, RunStepFacts, RunStepLoaded } from './run-facts.js';
 export { WORKFLOW_ID_FORM, workflowIdForEvent } from './run-events.js';
 export { RunDetail } from './run-detail.js';
+export { mayNameApprover } from './approver-name.js';
 export type { RunDetailOptions } from './run-detail.js';
 export type { SessionContext, LoadSessionOptions, SaveSessionOptions } from './session.js';
 export * from './types.js';

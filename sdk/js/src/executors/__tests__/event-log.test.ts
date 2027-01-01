@@ -341,7 +341,8 @@ describe('the event log of an execution', () => {
       for (const file of [runState.statePath, runState.eventsPath]) {
         expect(fs.readFileSync(file, 'utf-8')).not.toContain(TEXT);
       }
-      expect(fs.readFileSync(runState.eventsPath, 'utf-8')).not.toContain('null');
+      // Null is for a fact that is not known, and never stands for a number
+      expect(fs.readFileSync(runState.eventsPath, 'utf-8')).not.toMatch(/"(duration_ms|cost_usd|tokens_used|input|output|exit_code)":null/);
     });
 
     it('keeps zero, which a provider can report', async () => {

@@ -18,6 +18,7 @@ Initializes the FABER configuration section in an existing Fractary project.
 | `workflows.default` | `default` |
 | `workflows.autonomy` | User chooses |
 | `runs.path` | `.fractary/faber/runs` |
+| `runs.approver_name` | `true` |
 | `worktree.enabled` | `false` (always) |
 
 ## Steps

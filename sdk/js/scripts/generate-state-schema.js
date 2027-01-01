@@ -82,10 +82,10 @@ function generateSchema(fileName, text) {
     return keywords;
   }
 
-  /** A declaration's own schema with its JSDoc keywords, which apply to strings only */
+  /** A declaration's own schema with its JSDoc keywords, which apply to strings only, also where null may stand in their place */
   function withDoc(node, schema) {
     const { description, ...rest } = docKeywords(node);
-    if (Object.keys(rest).length > 0 && schema.type !== 'string') fail(node, 'a @pattern or @format on a type other than string');
+    if (Object.keys(rest).length > 0 && ![schema.type].flat().includes('string')) fail(node, 'a @pattern or @format on a type other than string');
     return { ...(description && { description }), ...schema, ...rest };
   }
 
@@ -133,13 +133,14 @@ function generateSchema(fileName, text) {
     ]) {
       if (literals.every((l) => l && isLiteral(l))) return { type, enum: literals.map(value) };
     }
-    // `T | null`, where T is a plain string, number or boolean
+    // `T | null`: a plain string, number or boolean has both types, and anything else is one of two schemas
     const others = node.types.filter((_, i) => literals[i]?.kind !== ts.SyntaxKind.NullKeyword);
     if (others.length === 1 && node.types.length === 2) {
       const schema = typeSchema(others[0]);
       if (['string', 'number', 'boolean'].includes(schema.type) && Object.keys(schema).length === 1) {
         return { type: [schema.type, 'null'] };
       }
+      return { anyOf: [schema, { type: 'null' }] };
     }
     return fail(node, 'this union');
   }

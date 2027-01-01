@@ -19,6 +19,7 @@ import {
   EvalSuiteError,
 } from '@fractary/faber';
 import type { EvalTrialResult } from '@fractary/faber';
+import { getCliVersion } from '../lib/version.js';
 
 /** eval run exit code when a trial broke an invariant */
 export const EXIT_INVARIANT_VIOLATION = 2;
@@ -82,6 +83,7 @@ export function createEvalCommand(): Command {
           trials,
           outputDir,
           keepWorkspaces: options.keepWorkspaces,
+          cliVersion: getCliVersion(),
           onTrialStart: (task, trial) => {
             if (!options.json) process.stdout.write(chalk.gray(`  ${task.id} trial ${trial}/${k} … `));
           },

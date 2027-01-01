@@ -12,6 +12,7 @@ import type {
   Executor,
   ExecutorResult,
   ExecutionContext,
+  SessionDescription,
   StepExecutorConfig,
 } from '../types.js';
 
@@ -23,13 +24,17 @@ const API_BASE_URL = 'https://api.openai.com/v1';
 export class OpenAIExecutor implements Executor {
   readonly provider = 'openai';
 
+  describeSession(_context: ExecutionContext, config: StepExecutorConfig): SessionDescription {
+    return { model: config.model || DEFAULT_MODEL, files: [] };
+  }
+
   async execute(
     prompt: string,
     context: ExecutionContext,
     config: StepExecutorConfig,
   ): Promise<ExecutorResult> {
     const startTime = Date.now();
-    const model = config.model || DEFAULT_MODEL;
+    const { model } = this.describeSession(context, config);
     const maxTokens = config.max_tokens || DEFAULT_MAX_TOKENS;
     const apiKeyEnv = config.api_key_env || DEFAULT_API_KEY_ENV;
     const apiKey = process.env[apiKeyEnv];
