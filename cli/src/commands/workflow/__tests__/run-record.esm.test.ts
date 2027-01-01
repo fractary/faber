@@ -250,9 +250,10 @@ describe('the record of a run', () => {
     await execute(planPath);
 
     const events = eventLog(planPath);
-    expect(events.filter((event) => event.type === 'warning').map((event) => event.metadata)).toEqual([{ code: 'detail_not_ignored' }]);
-    expect(transitions(events).slice(-6)).toEqual([
-      'step_start build:compile started', 'warning', 'step_error build:compile failed', 'phase_error build failed', 'workflow_error failed', 'checkpoint',
+    expect(events.filter((event) => event.type === 'warning').map((event) => event.metadata))
+      .toEqual([{ code: 'detail_not_ignored' }, { code: 'save_not_written', reason: 'no_repository' }]);
+    expect(transitions(events).slice(-7)).toEqual([
+      'step_start build:compile started', 'warning', 'step_error build:compile failed', 'warning', 'phase_error build failed', 'workflow_error failed', 'checkpoint',
     ]);
     expect(JSON.stringify(events)).not.toContain('purple-walrus');
     expect(JSON.stringify(events)).not.toContain(root);

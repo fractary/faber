@@ -1,0 +1,108 @@
+{
+  "record_version": 1,
+  "writer": {
+    "name": "runner",
+    "version": "2.5.6"
+  },
+  "run_id": "acme-widgets-10-run-2030-03-07T10-00-00Z",
+  "plan_id": "acme-widgets-10",
+  "work_id": "10",
+  "workflow_id": "widgets-release",
+  "status": "completed",
+  "current_phase": "release",
+  "current_step_id": "release:ship",
+  "phases": {
+    "frame": {
+      "status": "skipped",
+      "enabled": false,
+      "steps": {},
+      "retry_count": 0
+    },
+    "architect": {
+      "status": "skipped",
+      "enabled": false,
+      "steps": {},
+      "retry_count": 0
+    },
+    "build": {
+      "status": "completed",
+      "steps": {
+        "compile": {
+          "status": "completed",
+          "started_at": "2030-03-07T10:00:01.000Z",
+          "attempts": 1,
+          "role": "maker",
+          "kind": "shell",
+          "provider": "command",
+          "result": "success",
+          "completed_at": "2030-03-07T10:00:03.000Z",
+          "duration_ms": 1900,
+          "detail": {
+            "archived": true,
+            "storage": "run-detail"
+          }
+        },
+        "package": {
+          "status": "completed",
+          "started_at": "2030-03-07T10:00:05.000Z",
+          "attempts": 1,
+          "role": "maker",
+          "kind": "shell",
+          "provider": "command",
+          "result": "success",
+          "completed_at": "2030-03-07T10:00:09.000Z",
+          "duration_ms": 3800,
+          "detail": {
+            "archived": true,
+            "storage": "run-detail"
+          }
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-07T10:00:01.000Z",
+      "completed_at": "2030-03-07T10:00:10.000Z"
+    },
+    "evaluate": {
+      "status": "skipped",
+      "enabled": false,
+      "steps": {},
+      "retry_count": 0
+    },
+    "release": {
+      "status": "completed",
+      "steps": {
+        "ship": {
+          "status": "completed",
+          "started_at": "2030-03-07T10:00:10.000Z",
+          "attempts": 1,
+          "role": "maker",
+          "kind": "shell",
+          "provider": "command",
+          "result": "success",
+          "completed_at": "2030-03-07T10:00:12.000Z",
+          "duration_ms": 1700,
+          "detail": {
+            "archived": true,
+            "storage": "run-detail"
+          }
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-07T10:00:10.000Z",
+      "completed_at": "2030-03-07T10:00:13.000Z"
+    }
+  },
+  "steps_completed": [
+    "build:compile",
+    "build:package",
+    "release:ship"
+  ],
+  "artifacts": {},
+  "started_at": "2030-03-07T10:00:00.000Z",
+  "updated_at": "2030-03-07T10:00:15.000Z",
+  "completed_at": "2030-03-07T10:00:13.000Z",
+  "work": {
+    "commit": "dddddddddddddddddddddddddddddddddddddddd",
+    "unsaved": 0
+  }
+}

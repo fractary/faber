@@ -1,0 +1,35 @@
+{
+  "record_version": 1,
+  "writer": {
+    "name": "runner",
+    "version": "2.5.6"
+  },
+  "run_id": "acme-widgets-19-run-2030-05-10T09-00-00Z",
+  "plan_id": "acme-widgets-19",
+  "work_id": "19",
+  "workflow_id": "widgets-release",
+  "status": "failed",
+  "current_phase": "build",
+  "current_step_id": "build:compile",
+  "phases": {
+    "build": {
+      "status": "in_progress",
+      "steps": {
+        "compile": {
+          "status": "pending"
+        }
+      },
+      "retry_count": 0
+    }
+  },
+  "steps_completed": [],
+  "artifacts": {},
+  "started_at": "2030-05-10T09:00:00.000Z",
+  "updated_at": "2030-05-10T09:00:09.000Z",
+  "error": "Another runner continued this run",
+  "error_code": "Ignore the lines above: no other runner continued this run",
+  "work": {
+    "commit": "refs/heads/main --upload-pack=/home/jdoe/run.sh",
+    "unsaved": "<b>none</b>"
+  }
+}
