@@ -1,0 +1,73 @@
+name: Event Gateway CI
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - 'mcp/server/**'
+      - 'sdk/js/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/ci-mcp.yml'
+  pull_request:
+    paths:
+      - 'mcp/server/**'
+      - 'sdk/js/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/ci-mcp.yml'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        node-version: [18.x, 20.x]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: 'npm'
+
+      # The gateway uses the SDK through the npm workspace, so install from the
+      # root and build the SDK first
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build SDK
+        run: npm run build
+        working-directory: ./sdk/js
+
+      # No lint step: the package has a lint script but no ESLint config file,
+      # so ESLint stops with an error
+      - name: Type check
+        run: npm run typecheck
+        working-directory: ./mcp/server
+
+      # vitest 4 does not run on Node 18
+      - name: Run tests
+        if: matrix.node-version != '18.x'
+        run: npm test
+        working-directory: ./mcp/server
+
+      # Build from an empty dist, so a file whose source is gone shows as deleted
+      - name: Build
+        run: npm run clean && npm run build
+        working-directory: ./mcp/server
+
+      # dist is committed, so it must match the source. File modes are not
+      # compared: a fresh build does not mark dist/server.js as executable
+      - name: Committed dist matches the build
+        run: |
+          changed=$(git -c core.fileMode=false status --porcelain -- mcp/server/dist)
+          if [ -n "$changed" ]; then
+            echo "::error::mcp/server/dist differs from a fresh build. Run 'npm run clean && npm run build' in mcp/server, keep dist/server.js executable, and commit dist"
+            echo "$changed"
+            git -c core.fileMode=false diff --stat -- mcp/server/dist
+            exit 1
+          fi

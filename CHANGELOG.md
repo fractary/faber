@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **CI for the Event Gateway**: a new CI job (`ci-mcp.yml`) checks the types of `mcp/server`, runs its tests and builds it. It fails when the committed `mcp/server/dist` differs from a fresh build
+  - It runs on Node 18 and 20. The tests run on Node 20 only, because vitest 4 does not run on Node 18
+  - It has no lint step: the package has no ESLint config file
 - **Every run has an event log written by code** (H1.2 of `docs/specs/run-records-and-save-points.md`): `workflow-execute`, eval trials and any caller of `WorkflowExecutor` with run state write one line to `.fractary/faber/runs/{plan_id}/{run_suffix}/events.jsonl` at every transition of a run. The file is committed with the state file
   - A line is the Event Gateway's event with `source: "runner"`. `event_id` counts from 1 and goes on when the run is resumed, also after the log's last line was cut off. `records/README.md` lists the types, fields and codes
   - A line holds statuses, numbers, codes and sentences from fixed lists, and the workflow's own names of its phases, steps and handlers: no output, no prompt, and no message of a step's response block. Each step attempt's line says how its result was decided (`decided_by`), with its duration, exit code, cost and tokens
