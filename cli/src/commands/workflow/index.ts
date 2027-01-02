@@ -9,7 +9,7 @@
  * fractary-faber-workflow-run skill, not the CLI.
  */
 
-import { existsSync, readFileSync, statSync } from 'fs';
+import { existsSync, statSync } from 'fs';
 import os from 'os';
 import { Command } from 'commander';
 import chalk from 'chalk';
@@ -38,6 +38,7 @@ import {
   findProjectRoot,
   mayNameApprover,
   readDetailArchive,
+  readPlainFile,
   readRunSave,
   restoreRun,
   resumeCommand,
@@ -69,7 +70,7 @@ export function createStatusCommand(): Command {
           const statePath = getStatePath(options.runId);
           let content: string;
           try {
-            content = await fs.readFile(statePath, 'utf-8');
+            content = readPlainFile(statePath).toString('utf-8');
           } catch {
             throw new Error(`Run state not found: ${statePath}`);
           }
@@ -752,7 +753,7 @@ export function createWorkflowExecuteCommand(): Command {
         const workingDirectory = getPlanRoot(resolvedPath) ?? findProjectRoot();
 
         // Load plan. That of a run from another machine comes with the run's record
-        const readPlan = () => JSON.parse(readFileSync(resolvedPath, 'utf-8'));
+        const readPlan = () => JSON.parse(readPlainFile(resolvedPath).toString('utf-8'));
         let plan = options.resume && !existsSync(resolvedPath) ? undefined : readPlan();
         if (options.resume) {
           // Before anything is written into the folder of this plan

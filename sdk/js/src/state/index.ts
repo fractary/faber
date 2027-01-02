@@ -52,7 +52,7 @@ export type {
 } from './run-events.js';
 export type { RunFactField, RunFacts, RunPlugin, RunStepFacts, RunStepLoaded } from './run-facts.js';
 export { RUN_PHASES, WORKFLOW_ID_FORM, workflowIdForEvent } from './run-events.js';
-export { RunDetail } from './run-detail.js';
+export { RunDetail, readPlainFile } from './run-detail.js';
 export { mayNameApprover } from './approver-name.js';
 export type { RunDetailLog, RunDetailOptions } from './run-detail.js';
 export type { RunDetailArchive, RunDetailArchiveOutcome, RunDetailStorage } from './run-detail-archive.js';

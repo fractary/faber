@@ -35,6 +35,7 @@ import {
   RunFetchError,
   fetchRuns,
   listRemoteRuns,
+  readPlainFile,
 } from '@fractary/faber';
 import type { RunFetchStatus, RunListStatus } from '@fractary/faber';
 
@@ -264,7 +265,7 @@ export function createRunsCommand(): Command {
           process.exit(2);
         }
 
-        const state = JSON.parse(fs.readFileSync(statePath, 'utf-8'));
+        const state = JSON.parse(readPlainFile(statePath).toString('utf-8'));
         const pending: string[] = [];
 
         // Check each phase and its steps

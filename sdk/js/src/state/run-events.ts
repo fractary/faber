@@ -24,6 +24,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { openPlain, plainFolder, statusOf } from './run-detail.js';
 import type { RunFactField, RunFacts, RunStepFacts, RunStepLoaded } from './run-facts.js';
 import type { RunDetailArchiveStop, RunStatus, RunTokens, RunWriter } from './run-state.js';
 import type { FaberPhase } from '../types.js';
@@ -282,6 +283,11 @@ export function workflowIdForEvent(id: string | null | undefined): string | null
  * without its log. After events were lost, the next line that can be written is
  * a warning, `events_not_written`. Events lost after the last line of a log
  * leave no trace in it.
+ *
+ * The steps of a run can change the folder while it goes on. A log that is not a
+ * plain file, such as a named pipe or a link, counts as one that cannot be written,
+ * and so does one in a run's folder that is a link. It is not waited on, and what is
+ * there stays.
  */
 export class RunEventLog {
   /** Called once, the first time an event could not be written. What it throws is ignored */
@@ -302,35 +308,43 @@ export class RunEventLog {
   /** Write one event in one append, with the warning about lost events before it if there were any */
   append(event: RunEventInput, timestamp: string): void {
     try {
-      const exists = fs.existsSync(this.file);
-      if (this.nextId === undefined || this.text === undefined) {
-        if (exists) this.text = fs.readFileSync(this.file, 'utf-8');
-        this.text ??= '';
+      const folder = path.dirname(this.file);
+      fs.mkdirSync(folder, { recursive: true });
+      const file = path.join(plainFolder(folder), path.basename(this.file));
+      const exists = statusOf(file) !== undefined;
+      const { O_RDWR, O_APPEND, O_CREAT, O_EXCL } = fs.constants;
+      const fd = openPlain(file, O_RDWR | O_APPEND | (exists ? 0 : O_CREAT | O_EXCL));
+      try {
+        this.write(fd, exists, event, timestamp);
+      } finally {
+        fs.closeSync(fd);
       }
-      const id = this.nextId ?? highestEventId(this.text) + 1;
-      this.nextId = undefined;
-      const events: RunEventInput[] = this.eventsLost
-        ? [{ type: 'warning', metadata: { code: 'events_not_written' } }, event]
-        : [event];
-      const lines = events.map((each, i) => `${this.line(each, id + i, timestamp)}\n`).join('');
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      if (exists) {
-        // A line that was cut off stays as it is, and is never joined with this one
-        const added = `${endsInsideLine(this.file) ? '\n' : ''}${lines}`;
-        fs.appendFileSync(this.file, added, 'utf-8');
-        this.text += added;
-      } else {
-        // A log that was removed while the run goes on is written again as a whole
-        const whole = `${this.text}${this.text === '' || this.text.endsWith('\n') ? '' : '\n'}${lines}`;
-        fs.writeFileSync(this.file, whole, { encoding: 'utf-8', flag: 'wx' });
-        this.text = whole;
-      }
-      this.nextId = id + events.length;
-      this.eventsLost = false;
     } catch (error) {
       this.eventsLost = true;
       this.reportFailure(error);
     }
+  }
+
+  /** @param exists - Whether the log was there before it was opened */
+  private write(fd: number, exists: boolean, event: RunEventInput, timestamp: string): void {
+    if (this.nextId === undefined || this.text === undefined) {
+      if (exists) this.text = fs.readFileSync(fd, 'utf-8');
+      this.text ??= '';
+    }
+    const id = this.nextId ?? highestEventId(this.text) + 1;
+    this.nextId = undefined;
+    const events: RunEventInput[] = this.eventsLost
+      ? [{ type: 'warning', metadata: { code: 'events_not_written' } }, event]
+      : [event];
+    const lines = events.map((each, i) => `${this.line(each, id + i, timestamp)}\n`).join('');
+    // A line that was cut off stays as it is, and is never joined with this one. A log that
+    // was removed while the run goes on is written again as a whole
+    const isCutOff = exists ? endsInsideLine(fd) : this.text !== '' && !this.text.endsWith('\n');
+    const added = `${isCutOff ? '\n' : ''}${lines}`;
+    fs.writeFileSync(fd, exists ? added : this.text + added, 'utf-8');
+    this.text += added;
+    this.nextId = id + events.length;
+    this.eventsLost = false;
   }
 
   private line(event: RunEventInput, id: number, timestamp: string): string {
@@ -372,17 +386,11 @@ export function highestEventId(log: string): number {
   return highest;
 }
 
-/** Whether a file's last line has no newline at its end */
-function endsInsideLine(file: string): boolean {
-  if (!fs.existsSync(file)) return false;
-  const fd = fs.openSync(file, 'r');
-  try {
-    const { size } = fs.fstatSync(fd);
-    if (size === 0) return false;
-    const last = Buffer.alloc(1);
-    fs.readSync(fd, last, 0, 1, size - 1);
-    return last.toString('latin1') !== '\n';
-  } finally {
-    fs.closeSync(fd);
-  }
+/** Whether the last line of an open file has no newline at its end */
+function endsInsideLine(fd: number): boolean {
+  const { size } = fs.fstatSync(fd);
+  if (size === 0) return false;
+  const last = Buffer.alloc(1);
+  fs.readSync(fd, last, 0, 1, size - 1);
+  return last.toString('latin1') !== '\n';
 }

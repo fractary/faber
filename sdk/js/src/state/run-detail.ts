@@ -90,6 +90,20 @@ export function openPlain(file: string, flags: number): number {
   }
 }
 
+/**
+ * The content of a plain file, without waiting. A link to one is followed.
+ * @throws Error if it is anything else, such as a named pipe, and when it cannot be read
+ */
+export function readPlainFile(file: string): Buffer {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw new Error(`${file} is not a plain file`);
+    return fs.readFileSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /** Write to a plain file that no other name has: what goes to one that git can stage would be there too */
 function writePlain(file: string, content: string | Buffer, mode: 'replace' | 'append'): void {
   const { O_WRONLY, O_CREAT, O_APPEND } = fs.constants;
@@ -104,8 +118,8 @@ function writePlain(file: string, content: string | Buffer, mode: 'replace' | 'a
   }
 }
 
-/** The real path of a folder that is not a link */
-function plainFolder(dir: string): string {
+/** The real path of a folder that is not a link. @throws Error when it is anything else */
+export function plainFolder(dir: string): string {
   if (!statusOf(dir)?.isDirectory()) throw new Error('It is not a folder');
   return fs.realpathSync(dir);
 }

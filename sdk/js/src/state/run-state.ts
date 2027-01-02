@@ -20,6 +20,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { RUN_ID_MARKER, STEP_ID_FORM, assertPlanId, findInvalidStepIds, parseRunId } from '../paths.js';
 import { getSdkVersion } from '../version.js';
+import { readPlainFile } from './run-detail.js';
 import { RunEventLog, WORKFLOW_ID_FORM, handlerId, isEventPhase, runEventError, workflowIdForEvent } from './run-events.js';
 import { RUN_FACT_FIELDS, writableArchiveStop, writableLoaded, writableRunFacts, writableStepFacts, writableUser } from './run-facts.js';
 import type { RunFactField, RunFacts, RunStepFacts, RunStepLoaded } from './run-facts.js';
@@ -543,14 +544,14 @@ export class RunStateStore {
   /**
    * Load an existing run of the plan in `planDir`. A record without a version or
    * a writer stays without them: the runner did not write all of it.
-   * @throws Error if the run's state file does not exist
+   * @throws Error if the run's state file does not exist, or is not a plain file or a link to one
    */
   static load(planDir: string, runId: string, options: RunStateStoreOptions = {}): RunStateStore {
     const filePath = RunStateStore.statePathFor(planDir, runId);
     if (!fs.existsSync(filePath)) {
       throw new Error(`Run state not found: ${filePath}`);
     }
-    const data = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as RunState;
+    const data = JSON.parse(readPlainFile(filePath).toString('utf-8')) as RunState;
     if (data.run_id !== runId) {
       throw new Error(`State file ${filePath} belongs to run ${data.run_id}, not ${runId}`);
     }
@@ -578,7 +579,7 @@ export class RunStateStore {
     for (const file of fs.readdirSync(planDir)) {
       if (!file.startsWith(STATE_FILE_PREFIX) || !file.endsWith(STATE_FILE_EXTENSION)) continue;
       try {
-        const state = JSON.parse(fs.readFileSync(path.join(planDir, file), 'utf-8')) as RunState;
+        const state = JSON.parse(readPlainFile(path.join(planDir, file)).toString('utf-8')) as RunState;
         if (state && typeof state.run_id === 'string') states.push(state);
       } catch {
         // Skip partial or corrupt state files
@@ -622,7 +623,7 @@ export class RunStateStore {
   /** Whether the state file says what this store holds: nobody wrote it since. One that cannot be read counts as the same */
   isOnDisk(): boolean {
     try {
-      return JSON.stringify(JSON.parse(fs.readFileSync(this.filePath, 'utf-8'))) === JSON.stringify(this.data);
+      return JSON.stringify(JSON.parse(readPlainFile(this.filePath).toString('utf-8'))) === JSON.stringify(this.data);
     } catch {
       return true;
     }

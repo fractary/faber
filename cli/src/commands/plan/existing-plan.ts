@@ -2,7 +2,7 @@
  * Existing-plan detection for workflow-plan
  */
 
-import fs from 'fs/promises';
+import { readPlainFile } from '@fractary/faber';
 
 /** The fields of a plan that name its work items */
 interface PlanWorkItems {
@@ -26,7 +26,7 @@ interface PlanWorkItems {
 export async function hasExistingPlan(planPath: string, workId: string): Promise<boolean> {
   let content: string;
   try {
-    content = await fs.readFile(planPath, 'utf8');
+    content = readPlainFile(planPath).toString('utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return false;
