@@ -1,0 +1,444 @@
+/**
+ * @fractary/faber - Run Restore Tests
+ *
+ * A run whose record is not in this working tree, or is older than its last save, gets
+ * the record back from the run's ref, and goes on. Two clones of one bare repository in
+ * the test's own folder stand for two machines: no network is used. The CLI's tests
+ * (run-restore.esm.test.ts) have the command and the schemas.
+ */
+
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { execFileSync, spawn, spawnSync } from 'child_process';
+import { jest } from '@jest/globals';
+import { WorkflowExecutor } from '../workflow-executor.js';
+import type { WorkflowExecuteOptions, WorkflowExecuteResult } from '../workflow-executor.js';
+import { ExecutorRegistry } from '../registry.js';
+import type { Executor, ExecutorResult } from '../types.js';
+import { RunStateStore } from '../../state/run-state.js';
+import { fetchRuns } from '../../state/run-fetch.js';
+import { restoreRun } from '../../state/run-restore.js';
+import type { RunRestoreOptions, RunRestoreOutcome } from '../../state/run-restore.js';
+
+/* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-return */
+
+const PLAN = 'acme-widgets-7';
+const RUNS = path.join('.fractary', 'faber', 'runs');
+const STEPS = ['one', 'two', 'three', 'four'];
+
+describe('the record of a run from its last save', () => {
+  let savedEnv: NodeJS.ProcessEnv;
+  let dir: string;
+  let remote: string;
+  let here: string;
+  let runId: string;
+  /** The steps whose session fails */
+  let failing: string[];
+  let ran: string[];
+
+  const agent: Executor = {
+    provider: 'claude-agent',
+    validate: () => Promise.resolve({ valid: true }),
+    execute: (_prompt, context): Promise<ExecutorResult> => {
+      const step = context.stepId ?? '';
+      ran.push(step);
+      const status = failing.includes(step) ? 'failure' : 'success';
+      context.onSessionMessage?.({ type: 'assistant', text: step });
+      return Promise.resolve({ output: JSON.stringify({ status, message: 'm' }), status: 'success', metadata: { provider: 'fake', duration_ms: 5 } });
+    },
+  };
+  const disabled = { enabled: false, steps: [] };
+  const workflow: any = {
+    phases: {
+      frame: disabled, architect: disabled, evaluate: disabled, release: disabled,
+      build: { enabled: true, steps: STEPS.map((id) => ({ id, name: id, prompt: 'Do it' })) },
+    },
+  };
+
+  const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const as = ['-c', 'user.name=x', '-c', 'user.email=x@acme.invalid'];
+  const commit = (cwd: string, message: string): string => {
+    git(cwd, ...as, 'commit', '-q', '--allow-empty', '-m', message);
+    return git(cwd, 'rev-parse', 'HEAD');
+  };
+  const folder = (root = here): string => path.join(root, RUNS, PLAN);
+  const suffix = (): string => runId.split('-run-')[1];
+  const refName = (): string => `refs/faber/runs/${runId}`;
+  const tip = (root = here): string => spawnSync('git', ['rev-parse', '-q', '--verify', refName()], { cwd: root, encoding: 'utf-8' }).stdout.trim();
+  const names = (): string[] => ['plan.json', `state-${suffix()}.json`, `${suffix()}/events.jsonl`];
+  const inSave = (root = here): string[] => names().map((name) => execFileSync('git', ['show', `${tip(root)}:${name}`], { cwd: root, encoding: 'utf-8' }));
+  const onDisk = (root = here): Array<string | null> => names().map((name) => {
+    const file = path.join(folder(root), name);
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null;
+  });
+  const events = (root = here): any[] => (onDisk(root)[2] ?? '').trimEnd().split('\n').map((line) => JSON.parse(line));
+  const stateHere = (root = here): any => JSON.parse(onDisk(root)[1] ?? '');
+  const write = (i: number, content: string, root = here): void => fs.writeFileSync(path.join(folder(root), names()[i]), content);
+
+  /** Every file and every ref, to show that nothing changed */
+  const everything = (root = here): unknown[] => {
+    const files = fs.readdirSync(path.join(root), { recursive: true, withFileTypes: true }) as fs.Dirent[];
+    const at = (entry: any): string => path.join(entry.parentPath ?? entry.path, entry.name);
+    return [
+      ...files.filter((entry) => !path.relative(root, at(entry)).startsWith('.git')).map((entry) => [at(entry), entry.isFile() ? fs.readFileSync(at(entry), 'utf-8') : '']),
+      git(root, 'for-each-ref'), git(root, 'rev-parse', 'HEAD'), fs.existsSync(remote) && git(remote, 'for-each-ref'),
+      fs.existsSync(path.join(root, '.git', 'faber', 'runs')) && fs.readdirSync(path.join(root, '.git', 'faber', 'runs')).filter((name) => name.endsWith('.lock')),
+    ];
+  };
+
+  const execute = (root = here, options: Partial<WorkflowExecuteOptions> = {}): Promise<WorkflowExecuteResult> => {
+    const registry = new ExecutorRegistry();
+    registry.register('claude-agent', () => agent);
+    ran = [];
+    return new WorkflowExecutor(registry).execute(workflow, {
+      workId: '7', workingDirectory: root, runState: RunStateStore.load(folder(root), runId), save: 'local', ...options,
+    });
+  };
+  const restore = (root = here, options: Partial<RunRestoreOptions> = {}): Promise<RunRestoreOutcome> =>
+    restoreRun({ runId, planDir: folder(root), workingDirectory: root, mode: 'local', ...options });
+  /** A restore that is refused, and changes nothing */
+  async function refused(reason: string, options: Partial<RunRestoreOptions> = {}, root = here): Promise<string> {
+    const before = everything(root);
+    const error = await restore(root, options).then(() => undefined, (thrown: unknown) => thrown);
+    expect(error).toMatchObject({ name: 'RunNotStartedError', reason });
+    expect(everything(root)).toEqual(before);
+    const alive = path.join(root, '.git', 'faber', 'runs', `${runId}.alive`);
+    expect(fs.existsSync(alive) && JSON.parse(fs.readFileSync(alive, 'utf-8')).pid === process.pid).toBe(false);
+    return (error as Error).message;
+  }
+  /** A run that failed in its fourth step */
+  async function stopped(root = here, options: Partial<WorkflowExecuteOptions> = {}): Promise<void> {
+    fs.mkdirSync(folder(root), { recursive: true });
+    fs.writeFileSync(path.join(folder(root), 'plan.json'), `{"id":"${PLAN}"}\n`);
+    runId = RunStateStore.create(folder(root), { planId: PLAN, workId: '7', workflowId: 'default', phases: workflow.phases }).runId;
+    failing = ['four'];
+    expect(await execute(root, options)).toMatchObject({ run_status: 'failed' });
+    failing = [];
+  }
+  const clone = (name: string): string => {
+    const root = path.join(dir, name);
+    git(dir, 'clone', '-q', `file://${remote}`, root);
+    return root;
+  };
+  const removeRecord = (root = here): void => fs.rmSync(path.join(root, RUNS), { recursive: true });
+  /** Put a save with another state in the place of the run's last one */
+  function changeSave(change: (saved: any) => unknown, root = here, leave: string[] = []): void {
+    const [plan, saved, log] = inSave(root);
+    const blob = (input: string): string => execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: root, input, encoding: 'utf-8' }).trim();
+    const tree = (input: string): string => execFileSync('git', ['mktree'], { cwd: root, input, encoding: 'utf-8' }).trim();
+    const entries = {
+      plan: `100644 blob ${blob(plan)}\tplan.json\n`,
+      state: `100644 blob ${blob(JSON.stringify(change(JSON.parse(saved))))}\tstate-${suffix()}.json\n`,
+      log: `040000 tree ${tree(`100644 blob ${blob(log)}\tevents.jsonl\n`)}\t${suffix()}\n`,
+    };
+    const all = Object.entries(entries).filter(([name]) => !leave.includes(name)).map(([, entry]) => entry).join('');
+    git(root, 'update-ref', refName(), git(root, ...as, 'commit-tree', tree(all), '-p', tip(root), '-m', 'x'));
+  }
+
+  beforeEach(() => {
+    savedEnv = { ...process.env };
+    process.env.GIT_CONFIG_GLOBAL = os.devNull;
+    process.env.GIT_CONFIG_NOSYSTEM = '1';
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'faber-run-restore-')));
+    remote = path.join(dir, 'remote.git');
+    here = path.join(dir, 'here');
+    git(dir, 'init', '-q', '--bare', '-b', 'main', remote);
+    git(dir, 'init', '-q', '-b', 'main', here);
+    git(here, 'remote', 'add', 'origin', remote);
+    commit(here, 'first');
+    git(here, 'push', '-q', 'origin', 'main');
+    failing = [];
+    ran = [];
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    for (const key of Object.keys(process.env)) if (!(key in savedEnv)) delete process.env[key];
+    Object.assign(process.env, savedEnv);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  describe('that is not here', () => {
+    it('is written from a ref that was fetched, byte for byte, and the run goes on at the next step', async () => {
+      await stopped(here, { save: 'push' });
+      const other = clone('other');
+      await fetchRuns(other, [runId]);
+      const before = [git(other, 'for-each-ref'), git(other, 'rev-parse', 'HEAD'), git(other, 'ls-files', '-s')];
+      const last = tip(other);
+      expect(await restore(other, { mode: 'push' })).toEqual({ restored: 'missing', unsaved: 0 });
+      expect(onDisk(other)).toEqual(inSave(here));
+      expect([git(other, 'for-each-ref'), git(other, 'rev-parse', 'HEAD'), git(other, 'ls-files', '-s')]).toEqual(before);
+      expect(fs.readdirSync(folder(other)).sort()).toEqual(names().map((name) => name.split('/')[0]).sort());
+      expect(fs.readdirSync(path.join(folder(other), suffix()))).toEqual(['events.jsonl']);
+
+      const earlier = stateHere(other).phases.build.steps;
+      expect(await execute(other, { save: 'push' })).toMatchObject({ run_status: 'completed', steps_already_completed: 3 });
+      expect(ran).toEqual(['four']);
+      expect(events(other).map((event) => event.event_id)).toEqual(events(other).map((_event, i) => i + 1));
+      // The saves go on from the one that was restored
+      expect(git(other, 'rev-list', refName()).split('\n')).toContain(last);
+      expect(tip(remote)).toBe(tip(other));
+      // The detail of the first steps was never on the code host, and the record says of them what it said
+      const { steps } = stateHere(other).phases.build;
+      for (const step of ['one', 'two', 'three']) expect(steps[step]).toEqual(earlier[step]);
+      expect(fs.readdirSync(path.join(folder(other), suffix(), 'detail', 'steps'))).toEqual(['build.four.2']);
+
+      // The first machine is behind now: it is refused, and goes on once it has the saves
+      await expect(execute(here, { save: 'push' })).rejects.toMatchObject({ reason: 'remote_ahead', message: expect.stringContaining(`\`fractary-faber runs fetch ${runId}\``) });
+      expect(await fetchRuns(here)).toEqual([{ run_id: runId, status: 'moved' }]);
+      expect(await restore(here, { mode: 'push' })).toEqual({ restored: 'behind', unsaved: 0 });
+      expect(onDisk(here)).toEqual(onDisk(other));
+    });
+
+    it('leaves a plan that is the same, also with other line breaks, and refuses one that differs', async () => {
+      await stopped();
+      const plan = onDisk()[0] ?? '';
+      for (const same of [plan, plan.replace(/\n/g, '\r\n')]) {
+        removeRecord();
+        fs.mkdirSync(folder(), { recursive: true });
+        write(0, same);
+        const { mtimeMs } = fs.statSync(path.join(folder(), 'plan.json'));
+        expect(await restore()).toMatchObject({ restored: 'missing' });
+        expect(onDisk()).toEqual([same, ...inSave().slice(1)]);
+        expect(fs.statSync(path.join(folder(), 'plan.json')).mtimeMs).toBe(mtimeMs);
+      }
+      removeRecord();
+      fs.mkdirSync(folder(), { recursive: true });
+      write(0, '{"id":"other"}');
+      for (const replace of [false, true]) expect(await refused('plan_differs', { replace })).toContain('plan.json');
+    });
+
+    it('is not fetched: without a ref here the command to fetch it is named', async () => {
+      await stopped(here, { save: 'push' });
+      const other = clone('other');
+      git(other, 'config', 'remote.origin.uploadpack', `echo x > '${dir}/asked'; git-upload-pack`);
+      for (const replace of [false, true]) expect(await refused('no_record', { replace, mode: 'required' }, other)).toContain(`\`fractary-faber runs fetch ${runId}\``);
+      expect(fs.existsSync(path.join(dir, 'asked'))).toBe(false);
+      fs.mkdirSync(path.join(dir, 'none'));
+      const error = await restore(path.join(dir, 'none')).then(() => undefined, (thrown: unknown) => thrown);
+      expect(error).toMatchObject({ reason: 'no_record' });
+    });
+
+    it('is refused when the work is not here, and when the checkout does not contain it', async () => {
+      git(here, 'checkout', '-q', '-b', 'feature/7');
+      const work = commit(here, 'work that no branch on the code host has');
+      await stopped(here, { save: 'push' });
+      const other = clone('other');
+      await fetchRuns(other);
+      expect(await refused('work_not_here', {}, other)).toContain(work);
+      git(other, 'checkout', '-q', '-b', 'feature/7', work);
+      commit(other, 'one more on top');
+      expect(await restore(other)).toMatchObject({ restored: 'missing' });
+
+      removeRecord();
+      changeSave((saved) => ({ ...saved, work: { commit: 'ab'.repeat(20), unsaved: 0 } }));
+      expect(await refused('work_not_here')).toContain('ab'.repeat(20));
+      changeSave((saved) => ({ ...saved, work: { commit: '--all', unsaved: 0 } }));
+      await refused('save_not_usable');
+    });
+
+    it('needs no commit when the save names none, and says how much of the work is in none', async () => {
+      await stopped();
+      removeRecord();
+      changeSave((saved) => ({ ...saved, work: { commit: null, unsaved: 3 } }));
+      expect(await restore()).toEqual({ restored: 'missing', unsaved: 3 });
+      removeRecord();
+      changeSave(({ work: _work, ...saved }) => saved);
+      expect(await restore()).toEqual({ restored: 'missing', unsaved: 0 });
+    });
+
+    it('is refused from a save that is not one of this run, or lacks a part', async () => {
+      await stopped();
+      removeRecord();
+      const last = tip();
+      changeSave((saved) => ({ ...saved, run_id: 'acme-widgets-8-run-2030-03-07T10-00-00Z' }));
+      await refused('save_not_usable');
+      for (const part of ['plan', 'state']) {
+        git(here, 'update-ref', refName(), last);
+        changeSave((saved) => saved, here, [part]);
+        await refused('save_not_usable');
+      }
+      fs.writeFileSync(path.join(here, '.git', refName()), 'ref: refs/heads/main\n');
+      expect(await refused('save_not_usable')).toContain('Delete it');
+    });
+
+    it('is refused when its caller does not want to go on from that state', async () => {
+      await stopped();
+      removeRecord();
+      const before = everything();
+      await expect(restore(here, { check: (saved) => { throw new Error(`not ${saved.status}`); } })).rejects.toThrow('not failed');
+      expect(everything()).toEqual(before);
+    });
+
+    it('is refused while a runner works on the run, and when the remote has a newer save', async () => {
+      await stopped(here, { save: 'push' });
+      removeRecord();
+      const runner = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      const alive = path.join(here, '.git', 'faber', 'runs', `${runId}.alive`);
+      try {
+        fs.writeFileSync(alive, JSON.stringify({ host: os.hostname(), pid: runner.pid }));
+        expect(await refused('runner_alive')).toContain(String(runner.pid));
+      } finally {
+        const gone = new Promise((resolve) => runner.once('exit', resolve));
+        runner.kill('SIGKILL');
+        await gone;
+      }
+      const last = tip();
+      changeSave((saved) => saved);
+      git(here, 'push', '-q', 'origin', `${refName()}:${refName()}`);
+      git(here, 'update-ref', refName(), last);
+      for (const mode of ['push', 'required'] as const) expect(await refused('remote_ahead', { mode })).toContain('runs fetch');
+      expect(await restore()).toMatchObject({ restored: 'missing' });
+    });
+
+    it('can be looked at without writing it', async () => {
+      await stopped();
+      const plan = onDisk()[0];
+      removeRecord();
+      const before = everything();
+      expect(await restore(here, { dryRun: true })).toEqual({ restored: 'missing', unsaved: 0, plan });
+      expect(everything()).toEqual(before);
+    });
+
+    it('goes through no link, and leaves nothing behind when it cannot be written', async () => {
+      await stopped();
+      removeRecord();
+      fs.mkdirSync(path.join(dir, 'outside'));
+      fs.mkdirSync(folder(), { recursive: true });
+      fs.symlinkSync(path.join(dir, 'outside'), path.join(folder(), suffix()));
+      await refused('not_written');
+      expect(fs.readdirSync(path.join(dir, 'outside'))).toEqual([]);
+      removeRecord();
+      fs.writeFileSync(path.join(here, '.fractary', 'faber', 'runs'), 'a file');
+      await refused('not_written');
+    });
+
+    it('is as before when a write fails midway', async () => {
+      await stopped();
+      const [, , log] = onDisk();
+      write(2, (log ?? '').split('\n').slice(0, 3).join('\n'));
+      fs.rmSync(path.join(folder(), names()[1]));
+      fs.rmSync(path.join(folder(), 'plan.json'));
+      // A folder that nobody may write to takes no new file, and the log's folder can
+      fs.chmodSync(folder(), 0o555);
+      try {
+        if (process.getuid?.() !== 0) await refused('not_written');
+      } finally {
+        fs.chmodSync(folder(), 0o755);
+      }
+    });
+  });
+
+  describe('that is here', () => {
+    it.each<[string, () => void]>([
+      ['whose log lost its last line', (): void => write(2, (onDisk()[2] ?? '').split('\n').slice(0, -2).join('\n'))],
+      ['whose log is gone', (): void => fs.rmSync(path.join(folder(), suffix()), { recursive: true })],
+      ['with an older state', (): void => write(1, JSON.stringify({ ...stateHere(), updated_at: '2020-01-01T00:00:00.000Z' }))],
+    ])('and is older, %s, is taken from the save', async (_label, change) => {
+      await stopped();
+      const whole = onDisk();
+      change();
+      expect(await restore()).toEqual({ restored: 'behind', unsaved: 0 });
+      expect(onDisk()).toEqual(whole);
+      expect(fs.existsSync(path.join(folder(), suffix(), 'detail', 'replaced'))).toBe(false);
+      expect(await execute()).toMatchObject({ run_status: 'completed' });
+    });
+
+    it('keeps the lines of its log that no save has', async () => {
+      await stopped();
+      const [, saved, log] = onDisk();
+      const longer = `${log}{"event_id":99}\n`;
+      for (const change of [
+        (): void => write(1, JSON.stringify({ ...stateHere(), updated_at: '2020-01-01T00:00:00.000Z' })),
+        (): void => fs.rmSync(path.join(folder(), names()[1])),
+      ]) {
+        write(2, longer);
+        change();
+        await restore();
+        expect(onDisk().slice(1)).toEqual([saved, longer]);
+      }
+    });
+
+    it('stays when it is the last one, or goes on from it', async () => {
+      await stopped();
+      const all = [(): void => undefined, (): void => write(2, `${onDisk()[2]}{"event_id":99}\n`)];
+      for (const change of all) {
+        change();
+        const before = everything();
+        expect(await restore()).toEqual({ unsaved: 0 });
+        expect(everything()).toEqual(before);
+      }
+      // Nothing to replace
+      write(2, inSave()[2]);
+      expect(await restore(here, { replace: true })).toEqual({ unsaved: 0 });
+      git(here, 'update-ref', '-d', refName());
+      expect(await restore()).toEqual({ unsaved: 0 });
+      await refused('no_record', { replace: true });
+    });
+
+    it.each<[string, string, () => void]>([
+      ['has another log', 'copy_differs', (): void => write(2, (onDisk()[2] ?? '').replace('"started"', '"stARTed"'))],
+      ['was refused before', 'copy_refused', (): void => write(1, JSON.stringify({ ...stateHere(), error_code: 'other_runner' }))],
+      ['lost its log and has a newer state', 'copy_behind', (): void => {
+        fs.rmSync(path.join(folder(), names()[2]));
+        write(1, JSON.stringify({ ...stateHere(), updated_at: '2999-01-01T00:00:00.000Z' }));
+      }],
+    ])('and %s is replaced only when that is asked for, and then kept in the detail', async (_label, reason, change) => {
+      await stopped();
+      change();
+      const before = onDisk();
+      expect(await restore()).toEqual({ unsaved: 0 });
+      expect(onDisk()).toEqual(before);
+      await expect(execute()).rejects.toMatchObject({ reason, message: expect.stringContaining('--restore') });
+
+      const replaced = path.join(folder(), suffix(), 'detail', 'replaced');
+      const first = await restore(here, { replace: true });
+      expect(first).toEqual({ restored: 'replaced', unsaved: 0, kept: path.join(replaced, '1') });
+      expect(onDisk()).toEqual(inSave());
+      const kept = (n: number): Array<string | null> => [`state-${suffix()}.json`, 'events.jsonl']
+        .map((name) => path.join(replaced, String(n), name)).map((file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null));
+      expect(kept(1)).toEqual(before.slice(1));
+      expect(git(here, 'status', '--porcelain', '--untracked-files=all')).not.toContain('detail');
+
+      change();
+      expect(await restore(here, { replace: true })).toMatchObject({ kept: path.join(replaced, '2') });
+      expect(kept(1)).toEqual(before.slice(1));
+      expect(await execute()).toMatchObject({ run_status: 'completed' });
+    });
+
+    it('is replaced also when it cannot be read, or cannot be kept', async () => {
+      await stopped();
+      write(1, '{"cut');
+      expect(await restore()).toEqual({ unsaved: 0 });
+      expect(await restore(here, { replace: true })).toMatchObject({ restored: 'replaced', kept: expect.any(String) });
+      fs.rmSync(path.join(folder(), suffix(), 'detail'), { recursive: true });
+      fs.writeFileSync(path.join(folder(), suffix(), 'detail'), 'a file');
+      write(2, 'other');
+      expect(await restore(here, { replace: true })).toEqual({ restored: 'replaced', unsaved: 0, kept: null });
+      expect(onDisk()).toEqual(inSave());
+    });
+
+    it('and has refused saves on its own ref goes on once that ref is deleted and fetched', async () => {
+      await stopped(here, { save: 'push' });
+      const other = clone('other');
+      await fetchRuns(other);
+      await restore(other);
+      // Both go on from the same save, and the other one is first
+      expect(await execute(here, { save: 'local', phasesToRun: ['frame'] })).toMatchObject({ run_status: 'paused' });
+      failing = ['four'];
+      await execute(other, { save: 'push' });
+      failing = [];
+      expect(await fetchRuns(here)).toEqual([{ run_id: runId, status: 'kept_differs' }]);
+      await expect(execute(here, { save: 'push' })).rejects.toMatchObject({ reason: 'remote_ahead' });
+
+      git(here, 'update-ref', '--no-deref', '-d', refName());
+      await fetchRuns(here, [runId]);
+      expect(await restore(here, { mode: 'push' })).toEqual({ unsaved: 0 });
+      expect(await restore(here, { replace: true, mode: 'push' })).toMatchObject({ restored: 'replaced' });
+      expect(onDisk(here)).toEqual(onDisk(other));
+      expect(await execute(here, { save: 'push' })).toMatchObject({ run_status: 'completed' });
+      expect(tip(remote)).toBe(tip(here));
+    });
+  });
+});
