@@ -125,6 +125,16 @@ describe('the record of a run from its last save', () => {
   const removeRecord = (root = here): void => fs.rmSync(path.join(root, RUNS), { recursive: true });
   const blob = (input: string, root = here): string => execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: root, input, encoding: 'utf-8' }).trim();
   const tree = (input: string, root = here): string => execFileSync('git', ['mktree', '--missing'], { cwd: root, input, encoding: 'utf-8' }).trim();
+  /** The state here, with other steps */
+  const withSteps = (steps: Record<string, unknown>, more: Record<string, unknown> = {}): string => {
+    const state = stateHere();
+    Object.assign(state.phases.build.steps, steps);
+    return JSON.stringify({ ...state, ...more });
+  };
+  /** The state from before the fourth step. Its clock is ahead, which says nothing */
+  const older = (): string => withSteps({ four: { status: 'pending' } }, { updated_at: '2999-01-01T00:00:00.000Z' });
+  /** The state from after the fourth step was run again. Its clock is behind */
+  const newer = (): string => withSteps({ four: { status: 'completed', attempts: 2, result: 'success' } }, { updated_at: '2020-01-01T00:00:00.000Z' });
   /** Put a save with another state in the place of the run's last one. Other entries of its tree are given as git lists them */
   function changeSave(change: (saved: any) => unknown, root = here, leave: string[] = [], other: Partial<Record<'plan' | 'state' | 'log' | 'folder', string>> = {}): void {
     const [plan, saved, log] = inSave(root);
@@ -275,6 +285,25 @@ describe('the record of a run from its last save', () => {
       ...(['not json', 'null', '[]', '{}', `{"id":"${PLAN}"}`, `{"id":"${PLAN}","workflow":{"phases":[]}}`, `{"id":"${PLAN}","workflow":{"phases":{"build":{"enabled":true}}}}`,
         JSON.stringify({ id: 'acme-widgets-8', workflow })]).map((plan): [string, () => any] =>
         [`whose plan is ${plan.slice(0, 60)}`, (): any => [(saved: any): unknown => saved, here, [], { plan: `100644 blob ${blob(plan)}` }]]),
+      ...([{}, { id: 'four' }, { id: 4, prompt: 'x' }, { id: 'four', prompt: ['x'] }, { id: 'Four', prompt: 'x' }, null]).map((step): [string, () => any] =>
+        [`whose plan has the step ${JSON.stringify(step)}`, (): any => {
+          const plan = { id: PLAN, workflow: { id: 'default', phases: { ...workflow.phases, build: { enabled: true, steps: [...workflow.phases.build.steps.slice(0, 3), step] } } } };
+          return [(saved: any): unknown => saved, here, [], { plan: `100644 blob ${blob(JSON.stringify(plan))}` }];
+        }]),
+      ['whose plan has free text for the ID of its workflow', (): any =>
+        [(saved: any): unknown => saved, here, [], { plan: `100644 blob ${blob(JSON.stringify({ id: PLAN, workflow: { ...workflow, id: 'Some text' } }))}` }]],
+      ['whose state has a step with an unknown status', (): any => [(saved: any): unknown => {
+        saved.phases.build.steps.one.status = 'done';
+        return saved;
+      }]],
+      ['whose state has a step without a status', (): any => [(saved: any): unknown => {
+        delete saved.phases.build.steps.one.status;
+        return saved;
+      }]],
+      ['whose state lacks a phase that the plan runs', (): any => [(saved: any): unknown => {
+        delete saved.phases.build;
+        return saved;
+      }]],
       ['whose state is of another plan', (): any => [(saved: any): unknown => ({ ...saved, plan_id: 'acme-widgets-8' })]],
       ['whose state has a run ID and phases only', (): any => [({ run_id, phases }: any): unknown => ({ run_id, phases })]],
       ['whose state has no list of completed steps', (): any => [(saved: any): unknown => ({ ...saved, steps_completed: undefined })]],
@@ -360,6 +389,39 @@ describe('the record of a run from its last save', () => {
       expect(await restore(here)).toMatchObject({ restored: 'missing' });
     });
 
+    it('is not written over an old copy either, when another worktree has the record too', async () => {
+      const linked = path.join(dir, 'linked tree');
+      git(here, 'worktree', 'add', '-q', '-b', 'feature/7', linked);
+      await stopped(linked);
+      fs.cpSync(folder(linked), folder(), { recursive: true });
+      const old = [(): void => write(1, older()), (): void => write(2, 'other\n'), (): void => fs.rmSync(path.join(folder(), 'plan.json'))];
+      for (const change of old) {
+        for (const i of [0, 1, 2]) write(i, onDisk(linked)[i] ?? '');
+        change();
+        for (const options of [{ replace: true }, { replace: true, dryRun: true }]) {
+          const message = await refused('record_elsewhere', { checkWorktrees: true, ...options });
+          // Where it ran last is for the person to say
+          for (const root of [linked, here]) expect(message).toContain(path.join(folder(root), 'plan.json'));
+        }
+        expect(await restore(here, { replace: true })).toMatchObject({ restored: expect.any(String) });
+      }
+    });
+
+    it('is written when another worktree cannot be read', async () => {
+      if (process.getuid?.() === 0) return;
+      const closed = path.join(dir, 'closed');
+      fs.mkdirSync(closed);
+      git(here, 'worktree', 'add', '-q', '--detach', path.join(closed, 'linked'));
+      await stopped();
+      removeRecord();
+      fs.chmodSync(closed, 0);
+      try {
+        expect(await restore(here, { checkWorktrees: true })).toMatchObject({ restored: 'missing' });
+      } finally {
+        fs.chmodSync(closed, 0o755);
+      }
+    });
+
     it('is written when only its plan is not here, and the rest stays', async () => {
       await stopped();
       const plan = path.join(folder(), 'plan.json');
@@ -380,8 +442,8 @@ describe('the record of a run from its last save', () => {
       write(2, 'other\n');
       await refused('copy_differs');
       write(2, '');
-      write(1, JSON.stringify({ ...stateHere(), updated_at: '2999-01-01T00:00:00.000Z' }));
-      await refused('copy_behind');
+      write(1, newer());
+      await refused('copy_differs');
       write(1, JSON.stringify({ ...stateHere(), error_code: 'other_runner' }));
       await refused('copy_refused');
       git(here, 'update-ref', '-d', refName());
@@ -405,15 +467,114 @@ describe('the record of a run from its last save', () => {
   });
 
   describe('that is here', () => {
-    it.each<[string, () => void]>([
-      ['whose log lost its last line', (): void => write(2, (onDisk()[2] ?? '').split('\n').slice(0, -2).join('\n'))],
-      ['whose log is gone', (): void => fs.rmSync(path.join(folder(), suffix()), { recursive: true })],
-      ['with an older state', (): void => write(1, JSON.stringify({ ...stateHere(), updated_at: '2020-01-01T00:00:00.000Z' }))],
-    ])('and is older, %s, is taken from the save', async (_label, change) => {
+    const shorter = (): void => write(2, (onDisk()[2] ?? '').split('\n').slice(0, -2).join('\n'));
+    const logs: Record<string, () => void> = {
+      same: (): void => undefined,
+      shorter,
+      gone: (): void => fs.rmSync(path.join(folder(), suffix()), { recursive: true }),
+      longer: (): void => write(2, `${onDisk()[2]}{"event_id":99}\n`),
+      other: (): void => write(2, (onDisk()[2] ?? '').replace('"started"', '"stARTed"')),
+    };
+    const states: Record<string, () => void> = {
+      behind: (): void => write(1, older()),
+      equal: (): void => write(1, JSON.stringify({ ...stateHere(), updated_at: '2020-01-01T00:00:00.000Z', own: 1 })),
+      ahead: (): void => write(1, newer()),
+      differs: (): void => write(1, withSteps({ three: { status: 'completed', attempts: 2 }, four: { status: 'pending' } })),
+    };
+    const table: Array<[string, string, string]> = [
+      ['same', 'behind', 'state'], ['same', 'equal', 'goes on'], ['same', 'ahead', 'goes on'], ['same', 'differs', 'refused'],
+      ...['shorter', 'gone'].flatMap((log): Array<[string, string, string]> =>
+        [[log, 'behind', 'behind'], [log, 'equal', 'log'], [log, 'ahead', 'refused'], [log, 'differs', 'refused']]),
+      ['longer', 'behind', 'state'], ['longer', 'equal', 'goes on'], ['longer', 'ahead', 'goes on'], ['longer', 'differs', 'refused'],
+      ...Object.keys(states).map((state): [string, string, string] => ['other', state, 'refused']),
+    ];
+
+    it.each(table)('with a log that is %s and a state that is %s: %s', async (log, state, what) => {
+      await stopped();
+      states[state]();
+      logs[log]();
+      const before = onDisk();
+      const inLast = inSave();
+      if (what === 'goes on' || what === 'refused') {
+        expect(await restore()).toEqual({ unsaved: 0 });
+        expect(onDisk()).toEqual(before);
+      } else {
+        // A caller that restores nothing is told that the record is older
+        await expect(execute()).rejects.toMatchObject({ reason: 'copy_behind' });
+        expect(onDisk()).toEqual(before);
+        for (const replace of [false, true]) {
+          [1, 2].forEach((i) => (before[i] === null ? fs.rmSync(path.join(folder(), names()[i]), { force: true }) : write(i, before[i])));
+          expect(await restore(here, { replace, dryRun: true })).toMatchObject({ restored: what });
+          expect(onDisk()).toEqual(before);
+          expect(await restore(here, { replace })).toEqual({ restored: what, unsaved: 0 });
+          expect(onDisk()).toEqual([inLast[0], what === 'log' ? before[1] : inLast[1], what === 'state' ? before[2] : inLast[2]]);
+        }
+      }
+      if (what === 'refused') {
+        await expect(execute()).rejects.toMatchObject({ reason: 'copy_differs', message: expect.stringContaining('--restore') });
+        expect(onDisk()).toEqual(before);
+        expect(await restore(here, { replace: true })).toMatchObject({ restored: 'replaced', kept: expect.any(String) });
+        expect(onDisk()).toEqual(inLast);
+      } else if (what === 'goes on') {
+        // There is nothing that could be lost, and nothing is replaced
+        expect(await restore(here, { replace: true })).toEqual({ unsaved: 0 });
+        expect(onDisk()).toEqual(before);
+      }
+      expect(await execute()).toMatchObject({ run_status: 'completed' });
+    });
+
+    it.each<[string, (state: any) => void, string | undefined]>([
+      ['an approval', (state): void => { state.phases.build.steps.four.approved_at = '2030-01-01T00:00:00.000Z'; }, 'state'],
+      ['a phase that completed', (state): void => { state.phases.build.status = 'completed'; }, 'state'],
+      ['one more attempt that ended', (state): void => { state.phases.build.steps.four.attempts = 2; }, 'state'],
+      ['one more attempt that did not end', (state): void => { Object.assign(state.phases.build.steps.four, { attempts: 2, status: 'in_progress' }); }, undefined],
+      ['another time and text', (state): void => { Object.assign(state, { updated_at: '2999-01-01T00:00:00.000Z', error: 'x' }); }, undefined],
+    ])('is older or not when only the save has %s', async (_label, change, restored) => {
+      await stopped();
+      changeSave((saved) => {
+        change(saved);
+        return saved;
+      });
+      expect((await restore()).restored).toBe(restored);
+    });
+
+    it('is not replaced by a save that is not complete when it is complete', async () => {
+      await stopped();
+      const last = tip();
+      await execute();
+      expect(stateHere().status).toBe('completed');
+      git(here, 'update-ref', refName(), last);
+      for (const replace of [false, true]) expect(await restore(here, { replace })).toEqual({ unsaved: 0 });
+      for (const change of [shorter, logs.other]) {
+        // Shorter than the log in the save, and not only than the one here
+        if (change === shorter) write(2, inSave()[2]);
+        change();
+        for (const options of [{}, { replace: true }, { replace: true, dryRun: true }]) expect(await refused('record_complete', options)).toContain(refName());
+      }
+    });
+
+    it('is refused before its start when it is complete and the last save went another way', async () => {
+      await stopped();
+      await execute();
+      logs.other();
+      expect(await refused('copy_differs')).toContain('--restore');
+      expect(await restore(here, { replace: true })).toMatchObject({ restored: 'replaced' });
+      expect(onDisk()).toEqual(inSave());
+    });
+
+    it.each<[string, () => void, string]>([
+      ['whose log lost its last line', shorter, 'log'],
+      ['whose log is gone', (): void => fs.rmSync(path.join(folder(), suffix()), { recursive: true }), 'log'],
+      ['with an older state', (): void => write(1, older()), 'state'],
+      ['with an older state and log', (): void => {
+        write(1, older());
+        shorter();
+      }, 'behind'],
+    ])('and is older, %s, is taken from the save', async (_label, change, restored) => {
       await stopped();
       const whole = onDisk();
       change();
-      expect(await restore()).toEqual({ restored: 'behind', unsaved: 0 });
+      expect(await restore()).toEqual({ restored, unsaved: 0 });
       expect(onDisk()).toEqual(whole);
       expect(fs.existsSync(path.join(folder(), suffix(), 'detail', 'replaced'))).toBe(false);
       expect(await execute()).toMatchObject({ run_status: 'completed' });
@@ -424,16 +585,15 @@ describe('the record of a run from its last save', () => {
       const [, saved, log] = onDisk();
       const longer = `${log}{"event_id":99}\n`;
       for (const change of [
-        (): void => write(1, JSON.stringify({ ...stateHere(), updated_at: '2020-01-01T00:00:00.000Z' })),
+        (): void => write(1, older()),
         (): void => fs.rmSync(path.join(folder(), names()[1])),
       ]) {
         write(1, saved ?? '');
         write(2, longer);
         change();
         const before = onDisk()[1];
-        // No clock makes a record older that has lines the save lacks
-        expect(await restore()).toEqual(before === null ? { restored: 'missing', unsaved: 0 } : { unsaved: 0 });
-        expect(onDisk().slice(1)).toEqual([before ?? saved, longer]);
+        expect(await restore()).toEqual({ restored: before === null ? 'missing' : 'state', unsaved: 0 });
+        expect(onDisk().slice(1)).toEqual([saved, longer]);
       }
     });
 
@@ -457,9 +617,9 @@ describe('the record of a run from its last save', () => {
     it.each<[string, string, () => void]>([
       ['has another log', 'copy_differs', (): void => write(2, (onDisk()[2] ?? '').replace('"started"', '"stARTed"'))],
       ['was refused before', 'copy_refused', (): void => write(1, JSON.stringify({ ...stateHere(), error_code: 'other_runner' }))],
-      ['lost its log and has a newer state', 'copy_behind', (): void => {
+      ['lost its log and has a newer state', 'copy_differs', (): void => {
         fs.rmSync(path.join(folder(), names()[2]));
-        write(1, JSON.stringify({ ...stateHere(), updated_at: '2999-01-01T00:00:00.000Z' }));
+        write(1, newer());
       }],
     ])('and %s is replaced only when that is asked for, and then kept in the detail', async (_label, reason, change) => {
       await stopped();
@@ -487,16 +647,13 @@ describe('the record of a run from its last save', () => {
     it('is replaced and kept also when only its log is left', async () => {
       await stopped();
       fs.rmSync(path.join(folder(), names()[1]));
-      for (const [log, reason] of [['other\n', 'copy_differs'], [`${onDisk()[2]}{"event_id":99}\n`, undefined]] as const) {
-        write(2, log);
-        if (reason) await refused(reason);
-        const outcome = await restore(here, { replace: true });
-        expect(outcome).toMatchObject({ restored: 'replaced' });
-        expect(onDisk()).toEqual(inSave());
-        expect(fs.readdirSync(outcome.kept ?? '')).toEqual(['events.jsonl']);
-        expect(fs.readFileSync(path.join(outcome.kept ?? '', 'events.jsonl'), 'utf-8')).toBe(log);
-        fs.rmSync(path.join(folder(), names()[1]));
-      }
+      write(2, 'other\n');
+      await refused('copy_differs');
+      const outcome = await restore(here, { replace: true });
+      expect(outcome).toMatchObject({ restored: 'replaced' });
+      expect(onDisk()).toEqual(inSave());
+      expect(fs.readdirSync(outcome.kept ?? '')).toEqual(['events.jsonl']);
+      expect(fs.readFileSync(path.join(outcome.kept ?? '', 'events.jsonl'), 'utf-8')).toBe('other\n');
     });
 
     it.each(['{"cut', '', 'null', '[]', '{}'])('is refused when its state is %j, and is replaced and kept when that is asked for', async (state) => {
@@ -519,7 +676,7 @@ describe('the record of a run from its last save', () => {
       ['there is a file in the place of its folder', (detail): void => fs.writeFileSync(path.join(detail, 'replaced'), 'a file')],
     ])('is not replaced when it cannot be kept, because %s', async (_label, change) => {
       await stopped();
-      write(2, `${onDisk()[2]}{"event_id":99}\n`);
+      write(2, 'other\n');
       change(path.join(folder(), suffix(), 'detail'));
       const before = onDisk();
       const error = await restore(here, { replace: true }).then(() => undefined, (thrown: unknown) => thrown as Error);

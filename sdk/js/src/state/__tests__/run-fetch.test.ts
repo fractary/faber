@@ -185,7 +185,8 @@ describe('the refs of runs', () => {
     push(there, id(1));
     const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: remote, input: 'x', encoding: 'utf-8' }).trim();
     git(remote, 'update-ref', `${PREFIX}${id(2)}`, blob);
-    fs.writeFileSync(path.join(here, '.git', 'hooks', 'reference-transaction'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    // Only what would write a run's ref: newer versions of git run this hook for a download that writes none, too
+    fs.writeFileSync(path.join(here, '.git', 'hooks', 'reference-transaction'), `#!/bin/sh\nif grep -q ' ${PREFIX}'; then exit 1; fi\nexit 0\n`, { mode: 0o755 });
     expect(await fetchRuns(here)).toEqual([{ run_id: id(1), status: 'not_written' }, { run_id: id(2), status: 'not_written' }]);
     fs.rmSync(path.join(here, '.git', 'hooks', 'reference-transaction'));
     expect(await fetchRuns(here)).toEqual([{ run_id: id(1), status: 'new' }, { run_id: id(2), status: 'not_written' }]);
@@ -261,6 +262,41 @@ describe('the refs of runs', () => {
       expect(error).toMatchObject({ name: 'RunFetchError', reason });
       for (const text of [MARKER, dir, 'localhost', 'fatal']) expect((error as Error).message).not.toContain(text);
     }
+  });
+
+  it('are fetched one by one when the download of all of them hangs', async () => {
+    const all = [1, 2, 3, 4].map(id);
+    for (const each of all) save(there, each);
+    push(there, ...all);
+    git(here, 'config', 'remote.origin.uploadpack', `echo x >> '${dir}/calls'; [ $(wc -l < '${dir}/calls') = 2 ] && exec sleep 60; git-upload-pack`);
+    expect(await fetchRuns(here, [], { timeoutMs: 12_000 })).toEqual(all.map((each) => ({ run_id: each, status: 'new' })));
+  }, 30_000);
+
+  it('are not asked for any more once the remote has failed three times in a row', async () => {
+    const all = [1, 2, 3, 4, 5, 6, 7, 8].map(id);
+    for (const each of all) save(there, each);
+    push(there, ...all);
+    const calls = (): number => fs.readFileSync(path.join(dir, 'calls'), 'utf-8').trim().split('\n').length;
+    const fail = (when: string): void => {
+      fs.rmSync(path.join(dir, 'calls'), { force: true });
+      git(here, 'config', 'remote.origin.uploadpack', `echo x >> '${dir}/calls'; n=$(wc -l < '${dir}/calls'); [ ${when} ] && exit 1; git-upload-pack`);
+    };
+    fail('$n -gt 1');
+    expect(await fetchRuns(here)).toEqual(all.map((each) => ({ run_id: each, status: 'not_fetched' })));
+    // The listing, the download of all, and three single ones
+    expect(calls()).toBe(5);
+    // One that comes between them shows that the remote is there
+    fail('$n -gt 1 -a $n -ne 5');
+    expect((await fetchRuns(here)).map(({ status }) => status)).toEqual(['not_fetched', 'not_fetched', 'new', ...Array<string>(5).fill('not_fetched')]);
+    expect(calls()).toBe(8);
+  });
+
+  it('are asked for once when it is only one', async () => {
+    save(there, id(1));
+    push(there, id(1));
+    git(here, 'config', 'remote.origin.uploadpack', `echo x >> '${dir}/calls'; [ $(wc -l < '${dir}/calls') -gt 1 ] && exit 1; git-upload-pack`);
+    expect(await fetchRuns(here)).toEqual([{ run_id: id(1), status: 'not_fetched' }]);
+    expect(fs.readFileSync(path.join(dir, 'calls'), 'utf-8')).toBe('x\nx\n');
   });
 
   it.each([['listing', 1], ['download', 2], ['download of one of them', 3]])('do not hold the command when the remote hangs in the %s, and leave no process behind', async (_label, call) => {

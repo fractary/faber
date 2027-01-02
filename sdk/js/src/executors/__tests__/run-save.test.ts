@@ -693,8 +693,10 @@ describe('the saves of a run', () => {
       ['lost the line break at its end', (log): string => log.trimEnd()],
       ['has both', (log): string => log.trimEnd().replace(/\n/g, '\r\n')],
       ['has more lines', (log): string => `${log}{"event_id":99}\n{"cut`],
-      // The clock of this machine can be behind
-      ['has more lines and an older state beside it', (log): string => `${log}{"event_id":99}\n{"cut`, '2020-01-01T00:00:00.000Z'],
+      // The clock of this machine can be behind, and no clock says what was done
+      ['has more lines and a state with an old clock beside it', (log): string => `${log}{"event_id":99}\n{"cut`, '2020-01-01T00:00:00.000Z'],
+      ['is the same and has a state with an old clock beside it', (log): string => log, '2020-01-01T00:00:00.000Z'],
+      ['is the same and has a state without a clock beside it', (log): string => log, 'none'],
     ])('do not keep a log from going on that %s', async (_label, change, clock = '') => {
       const runState = await stopped('push');
       fs.writeFileSync(runState.eventsPath, change(fs.readFileSync(runState.eventsPath, 'utf-8')));
@@ -705,10 +707,20 @@ describe('the saves of a run', () => {
       expect(inSave(tip(runState, remote) ?? '', `${suffixOf(runState)}/events.jsonl`)).toBe(fs.readFileSync(runState.eventsPath, 'utf-8'));
     });
 
+    /** The state as it was before the step that failed */
+    const before = (runState: RunStateStore): void => {
+      const state = saved(runState);
+      for (const phase of Object.values<any>(state.phases)) {
+        for (const [id, step] of Object.entries<any>(phase.steps)) if (step.status === 'failed') phase.steps[id] = { status: 'pending' };
+      }
+      // Its clock says nothing
+      fs.writeFileSync(runState.statePath, JSON.stringify({ ...state, updated_at: '2999-01-01T00:00:00.000Z' }));
+    };
+
     it.each<[string, (runState: RunStateStore) => void]>([
       ['lost its last line', (runState): void => fs.writeFileSync(runState.eventsPath, fs.readFileSync(runState.eventsPath, 'utf-8').split('\n').slice(0, -2).join('\n'))],
       ['is gone', (runState): void => fs.rmSync(path.dirname(runState.eventsPath), { recursive: true })],
-      ['has an older state beside it', (runState): void => fs.writeFileSync(runState.statePath, JSON.stringify({ ...saved(runState), updated_at: '2020-01-01T00:00:00.000Z' }))],
+      ['has an older state beside it', before],
     ])('hold the whole record when the log here %s, and the error says how to get it', async (_label, change) => {
       const runState = await stopped('local');
       const whole = [runState.statePath, runState.eventsPath].map((file) => fs.readFileSync(file, 'utf-8'));
@@ -723,6 +735,19 @@ describe('the saves of a run', () => {
       await restoreRun({ runId: runState.runId, planDir, workingDirectory: root, mode: 'local', replace: true });
       expect([runState.statePath, runState.eventsPath].map((file) => fs.readFileSync(file, 'utf-8'))).toEqual(whole);
       expect(await run(resumed(runState))).toMatchObject({ run_status: 'completed' });
+    });
+
+    it('hold the state when the one here is older and the log here has more lines, which stay', async () => {
+      const runState = await stopped('local');
+      const state = fs.readFileSync(runState.statePath, 'utf-8');
+      before(runState);
+      fs.appendFileSync(runState.eventsPath, '{"event_id":99}\n');
+      const log = fs.readFileSync(runState.eventsPath, 'utf-8');
+      await refused(resumed(runState), 'copy_behind');
+      await restoreRun({ runId: runState.runId, planDir, workingDirectory: root, mode: 'local' });
+      expect(files(runState)).toEqual([state, log]);
+      expect(await run(resumed(runState))).toMatchObject({ run_status: 'completed' });
+      expect(ran).toEqual(['test']);
     });
 
     it.each<[string, (ref: string) => void]>([
@@ -1052,7 +1077,7 @@ describe('the saves of a run', () => {
 
   it.each(['prepared', 'committed'])('leave no lock when git is stopped at its limit in a hook, and are written again: %s', async (state) => {
     fs.writeFileSync(path.join(root, '.git', 'hooks', 'reference-transaction'),
-      `#!/bin/sh\ncat > /dev/null\nif [ "$1" = ${state} ] && mkdir '${dir}/once' 2>/dev/null; then sleep 30; fi\n`, { mode: 0o755 });
+      `#!/bin/sh\ngrep -q ' refs/faber/runs/' || exit 0\nif [ "$1" = ${state} ] && mkdir '${dir}/once' 2>/dev/null; then sleep 30; fi\n`, { mode: 0o755 });
     const runState = newRun();
     expect(await run(runState)).toMatchObject({ run_status: 'completed' });
     expect(fs.readdirSync(path.join(root, '.git', 'refs', 'faber', 'runs'))).toEqual([runState.runId]);
