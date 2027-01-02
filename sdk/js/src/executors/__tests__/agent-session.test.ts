@@ -6,7 +6,6 @@
  * reports reaches the record. Sessions are those of a fake Agent SDK.
  */
 
-import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -20,7 +19,9 @@ import { RunStateStore } from '../../state/run-state.js';
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-return */
 
 const MARKER = 'purple-walrus';
-const SETTINGS_ERROR = "The run's settings file could not be read, or is not a JSON object";
+/** The harness's switch for the account's connectors, and a variable it does not know */
+const SWITCH = 'ENABLE_CLAUDEAI_MCP_SERVERS';
+const OTHER = 'FABER_TEST_MARKER';
 
 const micros = (usd: number): number => Math.round(usd * 1e6) / 1e6;
 
@@ -79,8 +80,6 @@ describe('the session of an agent step', () => {
   const events = (runState: RunStateStore): any[] =>
     fs.readFileSync(runState.eventsPath, 'utf-8').trimEnd().split('\n').map((line) => JSON.parse(line));
   const ofType = (runState: RunStateStore, ...types: string[]): any[] => events(runState).filter((event) => types.includes(event.type));
-  const committed = (runState: RunStateStore): string =>
-    fs.readFileSync(runState.statePath, 'utf-8') + fs.readFileSync(runState.eventsPath, 'utf-8');
 
   /** The first step fails, and its on_failure handler asks for a retry */
   const withHandler = (handlerCost?: number, stepCost?: number): void => {
@@ -95,84 +94,58 @@ describe('the session of an agent step', () => {
   };
 
   describe('is kept apart from the machine', () => {
-    it('gets no connector of the account, and is not saved by the harness', async () => {
+    let before: Array<[string, string | undefined]>;
+    beforeEach(() => {
+      before = [SWITCH, OTHER].map((name) => [name, process.env[name]]);
+      delete process.env[SWITCH];
+    });
+    afterEach(() => {
+      for (const [name, value] of before) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    });
+
+    it.each(['step', 'on_failure handler'])('is not saved by the harness: %s', async (kind) => {
+      if (kind !== 'step') withHandler();
       await run(newRun());
+      // Three steps, or a step, its handler, and the step again
+      expect(sessions.map((session) => session.persistSession)).toEqual([false, false, false]);
+    });
+
+    it.each([
+      ['step', undefined], ['step', 'true'], ['on_failure handler', undefined], ['on_failure handler', 'true'],
+    ])('gets no connector of the account: %s, with the switch %s in the environment', async (kind, value) => {
+      if (value !== undefined) process.env[SWITCH] = value;
+      if (kind !== 'step') withHandler();
+      const runState = newRun();
+      // As it is when the session starts, and not when the module was loaded
+      process.env[OTHER] = MARKER;
+      const environment = { ...process.env };
+      await run(runState);
       expect(sessions).toHaveLength(3);
       for (const session of sessions) {
-        expect(session).toMatchObject({ persistSession: false, settings: { disableClaudeAiConnectors: true } });
+        // The option replaces the environment, so all of it is passed on
+        expect(session.env).toEqual({ ...environment, [SWITCH]: 'false' });
+        expect(session.env[OTHER]).toBe(MARKER);
         // The project's own servers stay
         expect(session).not.toHaveProperty('strictMcpConfig');
       }
+      // The runner's own environment stays as it was
+      expect(process.env[SWITCH]).toBe(value);
     });
 
-    it('also when it is that of an on_failure handler', async () => {
-      withHandler();
+    it.each(['step', 'on_failure handler'])("gets the path of the run's own settings file, and no settings without one: %s", async (kind) => {
+      const settings = path.join(dir, 'suite-folder', 'trial.json');
+      const handled = kind !== 'step';
+      if (handled) withHandler();
+      await run(newRun(), { settings });
+      if (handled) withHandler();
       await run(newRun());
-      // The step, its handler, and the step again
-      expect(sessions).toHaveLength(3);
-      for (const session of sessions) {
-        expect(session).toMatchObject({ persistSession: false, settings: { disableClaudeAiConnectors: true } });
-      }
-    });
-  });
-
-  describe("with the run's own settings file", () => {
-    let settings: string;
-    beforeEach(() => { settings = path.join(dir, 'suite-folder', 'trial.json'); });
-    const write = (text: string): void => {
-      fs.mkdirSync(path.dirname(settings), { recursive: true });
-      fs.writeFileSync(settings, text);
-    };
-
-    it.each([
-      ['does not name the key', {}],
-      ['turns the connectors on', { disableClaudeAiConnectors: false }],
-    ])('keeps what the file sets when it %s, in the handler\'s session too', async (_what, key) => {
-      const text = JSON.stringify({ permissions: { allow: ['Bash(npm:*)'] }, model: 'claude-sonnet-5', ...key });
-      write(text);
-      withHandler();
-      const runState = newRun();
-      await run(runState, { settings });
-      expect(sessions).toHaveLength(3);
-      for (const session of sessions) {
-        expect(session.settings).toEqual({
-          permissions: { allow: ['Bash(npm:*)'] }, model: 'claude-sonnet-5', disableClaudeAiConnectors: true,
-        });
-      }
-      // The record names the file as it is, not what was passed
-      expect(state(runState).phases.build.steps.one.given.context_files).toEqual([
-        { path: null, name: 'run_settings', hash: `sha256:${crypto.createHash('sha256').update(text).digest('hex')}` },
-      ]);
-      expect(fs.readFileSync(settings, 'utf-8')).toBe(text);
-    });
-
-    it('reads a relative path from the working directory, as the harness does', async () => {
-      fs.writeFileSync(path.join(root, 'trial.json'), '{"model":"claude-sonnet-5"}');
-      await run(newRun(), { settings: 'trial.json' });
-      expect(sessions[0].settings).toEqual({ model: 'claude-sonnet-5', disableClaudeAiConnectors: true });
-    });
-
-    it.each<[string, string | undefined]>([
-      ['is missing', undefined],
-      ['is not JSON', `${MARKER} {`],
-      ['holds a list', `["${MARKER}"]`],
-      ['holds null', 'null'],
-      ['holds text', `"${MARKER}"`],
-    ])('fails the step before a session starts when the file %s', async (_what, text) => {
-      if (text !== undefined) write(text);
-      const runState = newRun();
-      const result = await run(runState, { settings });
-      expect(result.status).toBe('failed');
-      expect(sessions).toEqual([]);
-      const step = state(runState).phases.build.steps.one;
-      expect(step).toMatchObject({ status: 'failed', error: SETTINGS_ERROR });
-      expect(step).not.toHaveProperty('cost_usd');
-      expect(ofType(runState, 'step_error')).toHaveLength(1);
-      expect(committed(runState)).not.toContain(MARKER);
-      expect(committed(runState)).not.toContain('suite-folder');
-      // Why is in the local detail
-      const detail = path.join(path.dirname(runState.eventsPath), 'detail', 'steps', 'build.one.1', 'error.txt');
-      expect(fs.readFileSync(detail, 'utf-8')).not.toBe('');
+      expect(sessions.slice(0, 3).map((session) => session.settings)).toEqual([settings, settings, settings]);
+      expect(sessions).toHaveLength(6);
+      for (const session of sessions.slice(3)) expect(session).not.toHaveProperty('settings');
+      for (const session of sessions) expect(session.env[SWITCH]).toBe('false');
     });
   });
 
