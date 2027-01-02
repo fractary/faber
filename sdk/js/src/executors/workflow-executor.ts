@@ -89,13 +89,13 @@ export interface WorkflowExecuteOptions {
   phasesToRun?: string[];
   /** Only run this specific step */
   stepToRun?: string | null;
-  /** Callback for step progress */
+  /** Callback for step progress. What it throws is a warning, and the run goes on */
   onStepStart?: (phase: string, step: WorkflowStep, index: number, total: number) => void;
-  /** Callback for step completion */
+  /** Callback for step completion. What it throws is a warning, and the run goes on */
   onStepComplete?: (phase: string, step: WorkflowStep, result: ExecutorResult) => void;
-  /** Callback for phase start */
+  /** Callback for phase start. What it throws is a warning, and the run goes on */
   onPhaseStart?: (phase: string) => void;
-  /** Callback for phase complete */
+  /** Callback for phase complete. What it throws is a warning, and the run goes on */
   onPhaseComplete?: (phase: string, status: 'completed' | 'failed' | 'skipped') => void;
 
   // ── CLI-native execution options ───────────────────────────────────
@@ -147,7 +147,7 @@ export interface WorkflowExecuteOptions {
    * interrupted or failed run can be resumed.
    */
   runState?: RunStateStore;
-  /** Callback for a step skipped because it already completed in this run */
+  /** Callback for a step skipped because it already completed in this run. What it throws is a warning, and the run goes on */
   onStepSkipped?: (phase: string, step: WorkflowStep, reason: string) => void;
 
   /**
@@ -161,17 +161,18 @@ export interface WorkflowExecuteOptions {
    * user of this invocation. Leave it out to record no name. It is a label, not proof
    */
   approvedBy?: string;
-  /** Callback when the run stops before a step that needs approval */
+  /** Callback when the run stops before a step that needs approval. What it throws is a warning, and the run goes on */
   onApprovalRequired?: (phase: string, step: WorkflowStep, reason: string) => void;
 
-  /** Callback before a failed step runs again; `attempt` is the attempt about to start */
+  /** Callback before a failed step runs again; `attempt` is the attempt about to start. What it throws is a warning, and the run goes on */
   onStepRetry?: (phase: string, step: WorkflowStep, attempt: number, reason: string) => void;
-  /** Callback after a failed step's on_failure handler (a slash command) ran */
+  /** Callback after a failed step's on_failure handler (a slash command) ran. What it throws is a warning, and the run goes on */
   onFailureHandler?: (phase: string, step: WorkflowStep, handler: string, result: ExecutorResult) => void;
   /**
    * Callback for a warning: about how the run is configured, given before any
    * step runs, or that the run's local detail or event log is not saved, or its
-   * detail not archived
+   * detail not archived, or that a callback failed. What it throws is a warning in the
+   * result, and the run goes on
    */
   onWarning?: (message: string) => void;
 
@@ -303,7 +304,7 @@ export interface WorkflowExecuteResult {
   cost_usd?: number;
   /** The step the run stopped before, when its status is `awaiting_approval` */
   awaiting_approval?: ApprovalRequired;
-  /** Warnings, such as about steps that bypass permission checks, or local detail or an event log that is not saved */
+  /** Warnings, such as about steps that bypass permission checks, local detail or an event log that is not saved, or a callback that failed */
   warnings?: string[];
 }
 
