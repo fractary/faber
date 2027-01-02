@@ -23,8 +23,11 @@ export const RUN_SAVE_REMOTE = 'origin';
 export const PUSH_TIMEOUT_MS = 120_000;
 /** Longest that the question to the remote may take when a run starts */
 export const ASK_TIMEOUT_MS = 30_000;
-/** Most commits of a run's ref in which an earlier save is looked for */
-const MAX_SAVES = 10_000;
+/** Most of a run's last saves in which an earlier one is looked for */
+const MAX_SAVES = 1_000;
+/** Largest event of a session that is read, and the most of them */
+const MAX_EVENT_BYTES = 1024 * 1024;
+const MAX_EVENTS = 10_000;
 /** Largest summary file that is saved */
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 
@@ -59,11 +62,11 @@ export type OnRemote = 'none' | 'same' | 'behind' | 'ahead';
 export type LogOnDisk = 'same' | 'longer' | 'behind' | 'differs';
 
 /** The content of a summary file, or undefined when there is none */
-export function readSummaryFile(file: string): Buffer | undefined {
+export function readSummaryFile(file: string, maxBytes = MAX_FILE_BYTES): Buffer | undefined {
   if (!statusOf(file)) return undefined;
   const fd = openPlain(file, fs.constants.O_RDONLY);
   try {
-    if (fs.fstatSync(fd).size > MAX_FILE_BYTES) throw new Error('The file is too large');
+    if (fs.fstatSync(fd).size > maxBytes) throw new Error('The file is too large');
     return fs.readFileSync(fd);
   } finally {
     fs.closeSync(fd);
@@ -93,6 +96,44 @@ export function readEventLog(eventsPath: string): string {
   const folder = path.dirname(eventsPath);
   if (!statusOf(folder)) return '';
   return readSummaryFile(path.join(fs.realpathSync(folder), path.basename(eventsPath)))?.toString('utf-8') ?? '';
+}
+
+/** What sessions say that they finished of a run */
+export interface SessionSteps {
+  /** Each as `phase:step`, or as `step` when the session named no phase */
+  completed: string[];
+  /** Whether each event that ends a step could be read */
+  isWhole: boolean;
+}
+
+/**
+ * The steps that sessions finished. Through the event tool, a session writes each event into a
+ * file of its own, `{run_suffix}/events/{NNN}-{type}.json`, and not into the event log.
+ */
+export function readSessionSteps(runDir: string): SessionSteps {
+  const steps: SessionSteps = { completed: [], isWhole: true };
+  const folder = path.join(runDir, 'events');
+  try {
+    const status = statusOf(folder);
+    if (!status) return steps;
+    if (!status.isDirectory()) throw new Error('It is not a folder');
+    const real = fs.realpathSync(folder);
+    const names = fs.readdirSync(real).filter((name) => /^\d+-step_complete\.json$/.test(name));
+    if (names.length > MAX_EVENTS) throw new Error('There are too many');
+    for (const name of names) {
+      try {
+        const event = JSON.parse(readSummaryFile(path.join(real, name), MAX_EVENT_BYTES)?.toString('utf-8') ?? '') as { phase?: unknown; step?: unknown; status?: unknown };
+        if (typeof event.step !== 'string') throw new Error('It names no step');
+        // A session gives the status only when it is another one
+        if (event.status === undefined || event.status === 'completed') steps.completed.push(typeof event.phase === 'string' ? `${event.phase}:${event.step}` : event.step);
+      } catch {
+        steps.isWhole = false;
+      }
+    }
+  } catch {
+    steps.isWhole = false;
+  }
+  return steps;
 }
 
 /** The ref of one run, in the repository that a directory is in. `find` the repository first */
@@ -215,8 +256,8 @@ export class RunRef {
   }
 
   /**
-   * Whether git holds this content of a file of the record: in a save, or in one of those before
-   * it. False too when git does not say.
+   * Whether git holds this content of a file of the record: in a save, or in one of the thousand
+   * up to it. False too when git does not say.
    */
   async isInSave(save: string, name: string, content: Buffer): Promise<boolean> {
     const listed = await this.run(['rev-list', '--first-parent', `--max-count=${MAX_SAVES}`, '--format=%ae %H', save], { maxBuffer: MAX_FILE_BYTES });
@@ -227,16 +268,34 @@ export class RunRef {
       { input: saves.map((each) => `${each}:${name}\n`).join(''), maxBuffer: MAX_FILE_BYTES });
     if (files.code !== 0) return false;
     const lines = content.toString('latin1').split('\n').length;
-    const seen = new Set<string>();
+    const sizes = new Map<string, number>();
     for (const line of files.output.toString('utf-8').split('\n')) {
       const [type, id, size] = line.split(' ');
       // One with another number of bytes than line breaks can make up for is another one
-      if (type !== 'blob' || seen.has(id) || Math.abs(Number(size) - content.length) > lines + 1) continue;
-      seen.add(id);
-      const file = await this.run(['cat-file', 'blob', id], { maxBuffer: MAX_FILE_BYTES });
-      if (file.code === 0 && isSameContent(file.output, content)) return true;
+      if (type === 'blob' && Math.abs(Number(size) - content.length) <= lines + 1) sizes.set(id, Number(size));
     }
-    return false;
+    // As many in one call as together are no larger than one file may be
+    let ids: string[] = [];
+    let total = 0;
+    const isAmong = async (): Promise<boolean> => {
+      const { code, output } = await this.run(['cat-file', '--batch=%(objectname)'], { input: ids.map((id) => `${id}\n`).join(''), maxBuffer: 2 * MAX_FILE_BYTES });
+      let at = 0;
+      // For each: its ID, a line break, its content, and a line break
+      return code === 0 && ids.some((id) => {
+        const start = at + id.length + 1;
+        at = start + (sizes.get(id) ?? 0) + 1;
+        return isSameContent(output.subarray(start, at - 1), content);
+      });
+    };
+    for (const [id, size] of sizes) {
+      if (ids.length > 0 && total + size > MAX_FILE_BYTES) {
+        if (await isAmong()) return true;
+        [ids, total] = [[], 0];
+      }
+      ids.push(id);
+      total += size;
+    }
+    return ids.length > 0 && isAmong();
   }
 
   /**

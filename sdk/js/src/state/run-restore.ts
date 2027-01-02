@@ -28,10 +28,11 @@ import { RUN_PHASES } from './run-events.js';
 import { FACT_FORMS } from './run-facts.js';
 import { git, runGit } from './run-git.js';
 import { compareRecords, hasEndedSteps, isObject, parseJson, stepsRunAgain } from './run-progress.js';
-import { ASK_TIMEOUT_MS, NotSaved, RunRef, compareLogs, isSameContent, readEventLog, readSummaryFile } from './run-ref.js';
-import type { LogOnDisk } from './run-ref.js';
+import { ASK_TIMEOUT_MS, NotSaved, RunRef, compareLogs, isSameContent, readEventLog, readSessionSteps, readSummaryFile } from './run-ref.js';
+import type { LogOnDisk, SessionSteps } from './run-ref.js';
 import {
-  RunNotStartedError, copyRefused, deleteRefHint, fetchCommand, otherRunnerAlive, recordNotReadable, remoteAhead, shellWord, unlikeLastSave,
+  RunNotStartedError, copyRefused, deleteRefHint, fetchCommand, otherRunnerAlive, recordChanged, recordNotReadable, remoteAhead, shellWord,
+  stateNotPlain, unlikeLastSave,
 } from './run-save.js';
 import type { RunNotStartedReason } from './run-save.js';
 import { RunStateStore } from './run-state.js';
@@ -87,8 +88,17 @@ interface RecordFile {
   content: Buffer;
 }
 
+/** The record here as it was when it was decided what becomes of it */
+interface Seen {
+  state?: Buffer;
+  log?: Buffer;
+  plan?: Buffer;
+  session: SessionSteps;
+}
+
 /** What is known before anything is written */
 interface Restore {
+  seen: Seen;
   why: NonNullable<RunRestoreOutcome['restored']>;
   /** The one the run is to go on from */
   state: RunState;
@@ -158,23 +168,57 @@ class RunRestorer {
   }
 
   async run(): Promise<RunRestoreOutcome> {
-    if (!await this.decide()) return { unsaved: 0 };
-    if (this.options.dryRun) return this.restore();
+    let first: Restore | undefined;
+    let refusal: unknown;
+    try {
+      first = await this.decide();
+      if (!first) return { unsaved: 0 };
+      if (this.options.dryRun) return await this.restore(first);
+    } catch (error) {
+      // A record that a runner here works on is not older: that runner is the reason
+      if (this.options.dryRun || !this.repo.aliveFile || !(error instanceof RunNotStartedError) || !['copy_behind', 'copy_differs'].includes(error.reason)) throw error;
+      refusal = error;
+    }
     // No other runner starts while the files are written. The start itself takes the run again
     const alive = new RunAlive(this.repo.aliveFile ?? '');
     try {
       const other = await alive.hold();
       if (other) throw otherRunnerAlive(this.options.runId, other.pid, alive.file);
-      return await this.restore();
+      if (!first) throw refusal;
+      // A runner can have ended between the first look and now
+      const restore = await this.isAsSeen(first) ? first : await this.decide();
+      return restore ? await this.restore(restore) : { unsaved: 0 };
     } finally {
       alive.end();
     }
   }
 
-  private async restore(): Promise<RunRestoreOutcome> {
-    // Once more: a runner can have ended between the first look and now
-    const restore = await this.decide();
-    if (!restore) return { unsaved: 0 };
+  /** The record here now */
+  private look(): Seen {
+    return {
+      state: this.readHere(this.stateName), log: this.readHere(this.logName), plan: this.readHere(this.planPath),
+      session: readSessionSteps(path.join(this.options.planDir, this.suffix)),
+    };
+  }
+
+  /** Whether the record here is still the one that was looked at */
+  private isUnchanged(seen: Seen): boolean {
+    const now = this.look();
+    const isSame = (one: Buffer | undefined, other: Buffer | undefined): boolean => (one && other ? one.equals(other) : one === other);
+    return isSame(now.state, seen.state) && isSame(now.log, seen.log) && isSame(now.plan, seen.plan)
+      && JSON.stringify(now.session) === JSON.stringify(seen.session);
+  }
+
+  /** The same, and the run's ref still names the same save */
+  private async isAsSeen({ seen, tip }: Restore): Promise<boolean> {
+    try {
+      return await this.repo.read() === tip && this.isUnchanged(seen);
+    } catch {
+      return false;
+    }
+  }
+
+  private async restore(restore: Restore): Promise<RunRestoreOutcome> {
     const { why, state, plan, again } = restore;
     this.options.check?.(state, plan && (parsePlan(plan, parseRunId(this.options.runId)?.planId) ?? undefined));
     const planFile = this.planToWrite(plan);
@@ -189,22 +233,26 @@ class RunRestorer {
       // A remote that does not say is for the start to report
       if (answer === 'ahead') throw remoteAhead(this.options.runId, 'not_among', this.options.workingDirectory);
     }
-    const kept = this.write([...planFile, ...restore.files], why === 'replaced');
+    const kept = this.write([...planFile, ...restore.files], why === 'replaced', restore.seen);
     return { ...outcome, ...(kept !== undefined && { kept }) };
   }
 
   /**
    * Whether the record here is to be restored, and from what.
-   * @returns Undefined when it stays as it is: it goes on from the save, or the start refuses it
-   * @throws RunNotStartedError when there is nothing to go on from, and when the start would not
-   *   get to refuse it, or the save may not replace it
+   * @returns Undefined when it stays as it is: it goes on from the save, or nothing is known of a save
+   * @throws RunNotStartedError when there is nothing to go on from, and when it is not to be
+   *   restored and does not go on either. What is known here is not left to the start, which
+   *   asks git again and can get no answer
    */
   private async decide(): Promise<Restore | undefined> {
     const { runId, planDir, workingDirectory, replace = false } = this.options;
     const fetch = fetchCommand(runId, workingDirectory);
-    const stateHere = this.readHere(this.stateName);
-    const hasPlan = this.readHere(this.planPath) !== undefined;
     const statePath = path.join(planDir, this.stateName);
+    const notPlain = stateNotPlain(runId, statePath);
+    if (notPlain) throw notPlain;
+    const seen = this.look();
+    const stateHere = seen.state;
+    const hasPlan = seen.plan !== undefined;
     /** Nothing is known of a save. With a record here, that is for the start to deal with */
     const without = (reason: RunNotStartedReason, why: string): undefined => {
       if (!replace && this.isNoState(stateHere)) throw recordNotReadable(runId, statePath, this.planPath, []);
@@ -241,14 +289,11 @@ class RunRestorer {
       isLogReadable = false;
     }
     const [logName, stateName] = [this.logName, this.stateName];
-    const here = { state: ours, log: logHere };
+    const here = { state: ours, log: logHere, session: seen.session };
     const inSave = { state: theirs, log: savedLog?.toString('utf-8') ?? '' };
     const again = stepsRunAgain(here, inSave);
     if (!replace && this.isNoState(stateHere)) throw recordNotReadable(runId, statePath, this.planPath, again);
-    if (!replace && isOvertaken) {
-      if (hasPlan) return undefined;
-      throw copyRefused(runId, this.planPath, again);
-    }
+    if (!replace && isOvertaken) throw copyRefused(runId, this.planPath, again);
     if (!isLogReadable && !replace && stateHere !== undefined && hasPlan) return undefined;
 
     const log = compareLogs(here.log, inSave.log);
@@ -274,11 +319,7 @@ class RunRestorer {
       // Nothing that runs again was finished, and git holds all that is overwritten. Else only a person can ask for it
       const names = standing === 'state_behind' ? [stateName] : [stateName, logName];
       const isSafe = standing !== 'logs_differ' && again.length === 0 && !hasEndedSteps(here, inSave) && await this.isHeld(names, tip);
-      if (!isSafe) {
-        // The start refuses it in the same words. Without its plan, or when it is complete, it does not get there
-        if (hasPlan && ours?.status !== 'completed') return undefined;
-        throw unlikeLastSave(runId, standing, this.planPath, again);
-      }
+      if (!isSafe) throw unlikeLastSave(runId, standing, this.planPath, again);
       what = { why: standing === 'state_behind' ? 'state' : 'behind', names };
     }
 
@@ -292,7 +333,7 @@ class RunRestorer {
       const content = name === stateName ? savedState : savedLog ?? (what.why === 'replaced' && this.readHere(name) ? Buffer.alloc(0) : undefined);
       return content ? [{ name, content }] : [];
     });
-    return { why: what.why, state: what.why === 'plan' ? ours as unknown as RunState : state, saved: state, files, again: what.why === 'replaced' ? again : [], plan, tip };
+    return { seen, why: what.why, state: what.why === 'plan' ? ours as unknown as RunState : state, saved: state, files, again: what.why === 'replaced' ? again : [], plan, tip };
   }
 
   /**
@@ -318,10 +359,9 @@ class RunRestorer {
     return true;
   }
 
-  /** Whether a state file is here that is a plain one and holds no state. What else can be in its place is for the loader */
+  /** Whether a state file is here that holds no state */
   private isNoState(content: Buffer | undefined): boolean {
-    return content !== undefined && statusOf(path.join(this.options.planDir, this.stateName))?.isFile() === true
-      && typeof parseObject(content)?.run_id !== 'string';
+    return content !== undefined && typeof parseObject(content)?.run_id !== 'string';
   }
 
   /** See that no other worktree of the repository has the run's record, in the same folder. @throws RunNotStartedError */
@@ -402,14 +442,16 @@ class RunRestorer {
   /**
    * Write the files, all or none of them.
    * @param keep - Whether to keep what they replace in the run's detail first
+   * @param seen - The record that was decided on. Another one is not overwritten
    * @returns The folder it is kept in
-   * @throws RunNotStartedError when they cannot be written, or what they replace cannot be kept.
-   *   The record is then as it was
+   * @throws RunNotStartedError when they cannot be written, when what they replace cannot be
+   *   kept, and when the record changed since. The record is then as it was
    */
-  private write(files: RecordFile[], keep: boolean): string | undefined {
+  private write(files: RecordFile[], keep: boolean, seen: Seen): string | undefined {
     const { runId, planDir, workingDirectory } = this.options;
     /** What takes back each thing that was done, the last one first */
     const undo: Array<() => void> = [];
+    let isUndone = true;
     let why = `its files could not be written into ${planDir}`;
     const makeFolder = (dir: string): void => {
       const made = fs.mkdirSync(dir, { recursive: true });
@@ -447,7 +489,13 @@ class RunRestorer {
           why = `what the save would replace could not be kept in ${detail.dir}, and may be in no save. See that this folder can be written and that git ignores it, or move the record away yourself`;
           throw new Error('It is not kept');
         }
+        const folder = kept;
+        // Else it is the only copy
+        undo.unshift(() => { if (isUndone) fs.rmSync(folder, { recursive: true, force: true }); });
       }
+      // All of it before the first file gets its place, and nothing waits from here on. Git was
+      // asked for the files that were seen, and a file that came since may be in no save
+      if (!this.isUnchanged(seen)) throw recordChanged(runId);
       for (const { file, temporary, before } of ready) {
         fs.renameSync(temporary, file);
         undo.unshift(() => (before ? fs.writeFileSync(file, before) : fs.rmSync(file, { force: true })));
@@ -458,15 +506,16 @@ class RunRestorer {
         // Git ignores it
       }
       return kept;
-    } catch {
+    } catch (error) {
       for (const step of undo) {
         try {
           step();
         } catch {
           // The next one is not held up
+          isUndone = false;
         }
       }
-      throw this.refusal('not_written', why);
+      throw error instanceof RunNotStartedError ? error : this.refusal('not_written', why);
     }
   }
 }

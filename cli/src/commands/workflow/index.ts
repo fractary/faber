@@ -1189,7 +1189,7 @@ function restoreText({ restored, unsaved, kept, again }: RunRestoreOutcome, plan
     }[restored]];
   if (again) {
     const isOne = again.length === 1;
-    lines.push(`Steps: ${again.join(', ')} ${isOne ? 'is' : 'are'} completed in the record ${dryRun ? 'here' : 'that was here'} and not in that save, so ${isOne ? 'it' : 'they'} ${dryRun ? 'would run again' : `${isOne ? 'runs' : 'run'} again`}`);
+    lines.push(`Steps: ${again.join(', ')} ${isOne ? 'is' : 'are'} completed in the record ${dryRun ? 'here' : 'that was here'} and not in that save, so ${isOne ? 'it' : 'they'} ${dryRun ? 'would run again' : `${isOne ? 'runs' : 'run'} again`} when the run gets to ${isOne ? 'it' : 'them'}`);
   }
   if (unsaved > 0) {
     const [paths, were, are] = unsaved === 1 ? ['path', 'was', 'is'] : ['paths', 'were', 'are'];

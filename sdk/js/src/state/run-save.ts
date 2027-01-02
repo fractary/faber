@@ -26,11 +26,13 @@ import * as path from 'path';
 import type { RunSaveMode } from '../defaults.js';
 import { getPlanPath } from '../paths.js';
 import { RunAlive } from './run-alive.js';
+import { statusOf } from './run-detail.js';
 import { highestEventId } from './run-events.js';
 import type { RunPushReason, RunSaveReason, RunWarningCode } from './run-events.js';
 import { git } from './run-git.js';
 import {
-  ASK_TIMEOUT_MS, NotSaved, PUSH_TIMEOUT_MS, RUN_REF_PREFIX, RUN_SAVE_REMOTE, RunRef, readEventLog, readSummaryFile, saverEnvironment,
+  ASK_TIMEOUT_MS, NotSaved, PUSH_TIMEOUT_MS, RUN_REF_PREFIX, RUN_SAVE_REMOTE, RunRef, readEventLog, readSessionSteps, readSummaryFile,
+  saverEnvironment,
 } from './run-ref.js';
 import { compareRecords, parseJson, stepsRunAgain } from './run-progress.js';
 import type { ComparedRecord, RecordStanding } from './run-progress.js';
@@ -161,7 +163,7 @@ export const deleteRefHint = (ref: string, repository: string): string => `\`git
 
 /** What `--restore` costs: the steps that only the record here has as completed */
 const runAgain = (steps: string[]): string => (steps.length === 0 ? ''
-  : `. The record here has ${steps.join(', ')} as completed and that save does not, so after --restore ${steps.length === 1 ? 'this step runs' : 'these steps run'} again`);
+  : `. The record here has ${steps.join(', ')} as completed and that save does not, so after --restore ${steps.length === 1 ? 'this step runs again when the run gets to it' : 'these steps run again when the run gets to them'}`);
 
 /**
  * The error for a copy of a record that a runner stopped on because another one continued the run
@@ -170,6 +172,23 @@ const runAgain = (steps: string[]): string => (steps.length === 0 ? ''
 export function copyRefused(runId: string, planPath: string, again: string[]): RunNotStartedError {
   return new RunNotStartedError(runId, 'copy_refused', 'a runner stopped on this copy of the record because another one continued the run. Resume it where it ran last, '
     + `or go on from the last save of its ref here with ${restoreCommand(runId, planPath)}${runAgain(again)}`);
+}
+
+/** The error for a record that changed between the first look at it and now */
+export function recordChanged(runId: string): RunNotStartedError {
+  return new RunNotStartedError(runId, 'record_changed', 'the record was changed while this command started. Look at the run, and resume it if it is not complete');
+}
+
+/**
+ * The error for something else than a plain file in the place of the state file here. A link
+ * would be followed when the state is read, and replaced when it is written.
+ */
+export function stateNotPlain(runId: string, statePath: string): RunNotStartedError | undefined {
+  const status = statusOf(statePath);
+  if (!status || status.isFile()) return undefined;
+  const [is, it] = status.isSymbolicLink() ? ['a link and not a plain file', 'the link'] : ['no plain file', 'what is there'];
+  return new RunNotStartedError(runId, 'record_not_readable', `its state file here, ${statePath}, is ${is}. Put a plain file in its place, `
+    + `or remove ${it}: the record is then restored from the run's last save as one that is not here`);
 }
 
 /** The error for a state file here that holds no state */
@@ -197,7 +216,7 @@ export function unlikeLastSave(
     logs_differ: `its event log here and the one in its last save, ${ref}, went on in different ways`,
     log_behind: `it is older than the last save of the run, ${ref}: its event log lacks lines that this save has`,
     state_behind: `it is older than the last save of the run, ${ref}: its state lacks steps that this save has as completed`,
-    state_gone: `its state is not here, and its event log here has steps that ended after the last save of the run, ${ref}`,
+    state_gone: `its state is not here, and its event log or its events folder here has steps that ended and that are not in the last save of the run, ${ref}, or an event that cannot be read`,
   }[standing];
   return new RunNotStartedError(runId, standing === 'logs_differ' ? 'copy_differs' : 'copy_behind',
     `${why}. Resume it where it ran last, or put that save in the place of the record here with ${restoreCommand(runId, planPath)}, `
@@ -266,6 +285,8 @@ export class RunSaver {
    */
   async claim(): Promise<RunNotStartedError | undefined> {
     const { runId } = this.runState;
+    const notPlain = stateNotPlain(runId, this.runState.statePath);
+    if (notPlain) return notPlain;
     if (this.runState.state.error_code === 'other_runner') return copyRefused(runId, this.planPath, await this.stepsNotSaved());
     try {
       await this.findRepository();
@@ -279,7 +300,7 @@ export class RunSaver {
     }
     // Another runner can have ended between the load of the record and now
     if (!this.runState.isOnDisk()) {
-      return new RunNotStartedError(runId, 'record_changed', 'the record was changed while this command started. Look at the run, and resume it if it is not complete');
+      return recordChanged(runId);
     }
     try {
       // Now, because the first step can remove the folder it is in
@@ -418,7 +439,7 @@ export class RunSaver {
       throw new NotSaved('summary_not_readable');
     }
     return {
-      here: { state: this.runState.state, log: here },
+      here: { state: this.runState.state, log: here, session: readSessionSteps(path.dirname(eventsPath)) },
       saved: { state: parseJson(await saved(statePath)), log: await saved(eventsPath) ?? '' },
     };
   }

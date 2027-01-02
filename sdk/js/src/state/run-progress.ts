@@ -10,6 +10,7 @@
  */
 
 import { compareLogs, plainText } from './run-ref.js';
+import type { SessionSteps } from './run-ref.js';
 
 /** What is to become of a record here, next to the last save */
 export type RecordStanding =
@@ -26,15 +27,23 @@ export type RecordStanding =
 export interface ComparedRecord {
   state: unknown;
   log: string;
+  /** What sessions wrote into the run's own folder of events. A save has none */
+  session?: SessionSteps;
 }
 
 export const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const objects = (value: unknown): Array<[string, Record<string, unknown>]> =>
   Object.entries(isObject(value) ? value : {}).filter((entry): entry is [string, Record<string, unknown>] => isObject(entry[1]));
 
-/** The steps that a state has as completed, each as `phase:step`. A state that is none has none */
-const completedSteps = (state: unknown): Set<string> => new Set(objects(isObject(state) ? state.phases : undefined).flatMap(([phase, { steps }]) =>
-  objects(steps).filter(([, { status }]) => status === 'completed').map(([id]) => `${phase}:${id}`)));
+/** The steps that a state has with one of these statuses, each as `phase:step`. A state that is none has none */
+const stepsWith = (state: unknown, ...statuses: unknown[]): Set<string> => new Set(objects(isObject(state) ? state.phases : undefined).flatMap(([phase, { steps }]) =>
+  objects(steps).filter(([, { status }]) => statuses.includes(status)).map(([id]) => `${phase}:${id}`)));
+const completedSteps = (state: unknown): Set<string> => stepsWith(state, 'completed');
+/** Those that do not run any more */
+const settledSteps = (state: unknown): Set<string> => stepsWith(state, 'completed', 'skipped');
+/** The steps that are in no such set. A session need not name the phase of a step */
+const without = (steps: string[], known: Set<string>): string[] =>
+  steps.filter((step) => !known.has(step) && (step.includes(':') || ![...known].some((each) => each.endsWith(`:${step}`))));
 
 /**
  * Whether a state is from before the one in a save: it is older by its own clock, and lacks a
@@ -56,27 +65,39 @@ export function compareRecords(here: ComparedRecord, saved: ComparedRecord): Rec
   return isStateBehind(here.state, saved.state) ? 'state_behind' : 'goes_on';
 }
 
-/** The events that end a step, in the lines of a log that the one in a save does not have */
-function endedOnlyHere(here: string, saved: string): Array<Record<string, unknown>> {
-  const known = new Set(plainText(saved).split('\n'));
+/** The events that end a step, in the lines of a log that another one does not have */
+function endedOnlyHere(here: string, other = ''): Array<Record<string, unknown>> {
+  const known = new Set(plainText(other).split('\n'));
   return plainText(here).split('\n').filter((line) => !known.has(line)).map(parseJson).filter(isObject)
     .filter(({ type }) => type === 'step_complete');
 }
-
-/** Whether the log here has a step that ended which the one in the save does not have */
-export const hasEndedSteps = (here: ComparedRecord, saved: ComparedRecord): boolean => endedOnlyHere(here.log, saved.log).length > 0;
+const completedIn = (events: Array<Record<string, unknown>>): string[] =>
+  events.filter(({ status }) => status === 'completed').map(({ phase, step }) => `${String(phase)}:${String(step)}`);
+const isComplete = (state: unknown): boolean => isObject(state) && state.status === 'completed';
 
 /**
- * The steps that the record here has as completed, by its state or by its log, and the save
- * lacks. They run again when the run goes on from that save. None do when it is complete.
+ * Whether a step ended here that the save does not know: in a line of the log that the saved one
+ * lacks, or in an event of a session. One that cannot be read can be of any step
+ */
+export function hasEndedSteps(here: ComparedRecord, saved: ComparedRecord): boolean {
+  if (endedOnlyHere(here.log, saved.log).length > 0) return true;
+  return here.session !== undefined && !isComplete(saved.state)
+    && (!here.session.isWhole || without(here.session.completed, settledSteps(saved.state)).length > 0);
+}
+
+/**
+ * The steps that the record here has as completed, by its state, its log or the events of a
+ * session, and that are neither completed nor skipped in the save. They run again when the run
+ * goes on from that save and gets to them. None do when it is complete.
  */
 export function stepsRunAgain(here: ComparedRecord, saved: ComparedRecord): string[] {
-  if (isObject(saved.state) && saved.state.status === 'completed') return [];
-  const theirs = completedSteps(saved.state);
-  const inLog = endedOnlyHere(here.log, saved.log).filter(({ status }) => status === 'completed')
-    .map(({ phase, step }) => `${String(phase)}:${String(step)}`);
-  return [...new Set([...completedSteps(here.state), ...inLog])].filter((step) => !theirs.has(step));
+  if (isComplete(saved.state)) return [];
+  const all = [...completedSteps(here.state), ...completedIn(endedOnlyHere(here.log, saved.log)), ...here.session?.completed ?? []];
+  return without([...new Set(all)], settledSteps(saved.state));
 }
+
+/** The steps that a log has as completed and the state beside it has not. The state decides, so they run again */
+export const stepsOnlyInLog = (log: string, state: unknown): string[] => without([...new Set(completedIn(endedOnlyHere(log)))], settledSteps(state));
 
 /** The value in a JSON text, or undefined when it is none */
 export function parseJson(text: string | undefined): unknown {

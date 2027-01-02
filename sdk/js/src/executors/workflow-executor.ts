@@ -52,6 +52,8 @@ import { RunDetail } from '../state/run-detail.js';
 import type { RunDetailLog } from '../state/run-detail.js';
 import { ARCHIVE_TIMEOUT_MS, archiveRunDetail } from '../state/run-detail-archive.js';
 import type { RunDetailArchive, RunDetailArchiveOutcome, RunStepAttempt } from '../state/run-detail-archive.js';
+import { stepsOnlyInLog } from '../state/run-progress.js';
+import { readEventLog } from '../state/run-ref.js';
 import { RunSaver, copyRefused } from '../state/run-save.js';
 import type { RunSaveMode } from '../defaults.js';
 
@@ -363,6 +365,17 @@ export class WorkflowExecutor {
     }
   }
 
+  /** The steps of the workflow that only the run's log here has as completed */
+  private stepsInLogOnly({ eventsPath, state }: RunStateStore, workflow: ExecutorWorkflow): string[] {
+    try {
+      const inPlan = new Set(PHASE_ORDER.filter((name) => workflow.phases[name].enabled).flatMap((name) => workflow.phases[name].steps.map(({ id }) => `${name}:${id}`)));
+      return stepsOnlyInLog(readEventLog(eventsPath), state).filter((step) => inPlan.has(step));
+    } catch {
+      // A log that cannot be read has a warning of its own
+      return [];
+    }
+  }
+
   private async run(
     workflow: ExecutorWorkflow & { inheritance_chain?: string[] },
     options: WorkflowExecuteOptions,
@@ -485,6 +498,12 @@ export class WorkflowExecutor {
       warn('The setting faber.runs.save could not be read from .fractary/config.yaml, so the record of this run stays on this machine', 'save_setting_not_read');
     }
     saver?.reportClaim();
+    const again = runState ? this.stepsInLogOnly(runState, workflow) : [];
+    if (again.length > 0) {
+      // For a person, and not for the record: a session can have started a finished step again on purpose
+      const [runs, them] = again.length === 1 ? ['this step runs', 'it'] : ['these steps run', 'them'];
+      report(`The event log of this run has ${again.join(', ')} as completed and its state file does not. The state decides, so ${runs} again when the run gets to ${them}`);
+    }
 
     // Count total steps
     for (const phaseName of PHASE_ORDER) {
