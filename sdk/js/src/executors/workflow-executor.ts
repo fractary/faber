@@ -47,6 +47,7 @@ import type {
 } from '../workflow/resolver.js';
 import type { RunHarness, RunSaveErrorCode, RunStateStore, RunStatus } from '../state/run-state.js';
 import type { RunStepFacts } from '../state/run-facts.js';
+import { runEventError } from '../state/run-events.js';
 import type { RunApprovalReason, RunErrorCode, RunWarningCode } from '../state/run-events.js';
 import { RunDetail } from '../state/run-detail.js';
 import type { RunDetailLog } from '../state/run-detail.js';
@@ -67,6 +68,8 @@ const PHASE_ORDER = ['frame', 'architect', 'build', 'evaluate', 'release'] as co
 const HANDLER_OUTPUT_TAIL = 4000;
 /** The error of a step whose executor threw. The exception's message can hold output, so it goes to local detail. */
 const EXECUTOR_THREW = 'Step executor threw an error';
+/** The error of a run that something else ended. What was thrown is text from outside the runner, so it is not in the record */
+const RUN_FAILED = runEventError('run_failed').message;
 /** The error of a run that stopped over its saves */
 const SAVE_ERRORS: Record<RunSaveErrorCode, string> = {
   other_runner: 'Another runner continued this run',
@@ -86,13 +89,13 @@ export interface WorkflowExecuteOptions {
   phasesToRun?: string[];
   /** Only run this specific step */
   stepToRun?: string | null;
-  /** Callback for step progress */
+  /** Callback for step progress. What it throws is a warning, and the run goes on */
   onStepStart?: (phase: string, step: WorkflowStep, index: number, total: number) => void;
-  /** Callback for step completion */
+  /** Callback for step completion. What it throws is a warning, and the run goes on */
   onStepComplete?: (phase: string, step: WorkflowStep, result: ExecutorResult) => void;
-  /** Callback for phase start */
+  /** Callback for phase start. What it throws is a warning, and the run goes on */
   onPhaseStart?: (phase: string) => void;
-  /** Callback for phase complete */
+  /** Callback for phase complete. What it throws is a warning, and the run goes on */
   onPhaseComplete?: (phase: string, status: 'completed' | 'failed' | 'skipped') => void;
 
   // ── CLI-native execution options ───────────────────────────────────
@@ -144,7 +147,7 @@ export interface WorkflowExecuteOptions {
    * interrupted or failed run can be resumed.
    */
   runState?: RunStateStore;
-  /** Callback for a step skipped because it already completed in this run */
+  /** Callback for a step skipped because it already completed in this run. What it throws is a warning, and the run goes on */
   onStepSkipped?: (phase: string, step: WorkflowStep, reason: string) => void;
 
   /**
@@ -158,17 +161,18 @@ export interface WorkflowExecuteOptions {
    * user of this invocation. Leave it out to record no name. It is a label, not proof
    */
   approvedBy?: string;
-  /** Callback when the run stops before a step that needs approval */
+  /** Callback when the run stops before a step that needs approval. What it throws is a warning, and the run goes on */
   onApprovalRequired?: (phase: string, step: WorkflowStep, reason: string) => void;
 
-  /** Callback before a failed step runs again; `attempt` is the attempt about to start */
+  /** Callback before a failed step runs again; `attempt` is the attempt about to start. What it throws is a warning, and the run goes on */
   onStepRetry?: (phase: string, step: WorkflowStep, attempt: number, reason: string) => void;
-  /** Callback after a failed step's on_failure handler (a slash command) ran */
+  /** Callback after a failed step's on_failure handler (a slash command) ran. What it throws is a warning, and the run goes on */
   onFailureHandler?: (phase: string, step: WorkflowStep, handler: string, result: ExecutorResult) => void;
   /**
    * Callback for a warning: about how the run is configured, given before any
    * step runs, or that the run's local detail or event log is not saved, or its
-   * detail not archived
+   * detail not archived, or that a callback failed. What it throws is a warning in the
+   * result, and the run goes on
    */
   onWarning?: (message: string) => void;
 
@@ -197,6 +201,21 @@ export interface WorkflowExecuteOptions {
   saveSettingNotRead?: boolean;
   /** Longest that one push of a save may take, in milliseconds (default 120000) */
   savePushTimeoutMs?: number;
+}
+
+/** The callbacks that tell the caller how a run goes. `onDetailArchive` is called apart from them */
+type CallbackName = 'onPhaseStart' | 'onPhaseComplete' | 'onStepStart' | 'onStepComplete' | 'onStepSkipped' | 'onStepRetry'
+  | 'onApprovalRequired' | 'onFailureHandler' | 'onWarning';
+
+/** Calls a callback of the caller, if it is given. Nothing that it throws or rejects with comes out */
+type Tell = <K extends CallbackName>(name: K, ...args: Parameters<NonNullable<WorkflowExecuteOptions[K]>>) => void;
+
+/** What `execute` needs to know of a run that throws */
+interface RunEnd {
+  /** Ends the run in its record, unless it has ended. Set once the run began. It never throws */
+  afterThrow?: () => Promise<void>;
+  /** The run is over: what a callback rejects with from now on is for nobody */
+  isOver: boolean;
 }
 
 /** A reason a step needs a person's approval */
@@ -238,6 +257,7 @@ interface FailedAttempt {
   phaseDefaults?: Partial<RuntimeDefaults>;
   cliOverrides?: Partial<StepRuntimeConfig>;
   options: WorkflowExecuteOptions;
+  tell: Tell;
   runId?: string;
   /** The run's local detail, when it has run state */
   detail?: RunDetail;
@@ -284,7 +304,7 @@ export interface WorkflowExecuteResult {
   cost_usd?: number;
   /** The step the run stopped before, when its status is `awaiting_approval` */
   awaiting_approval?: ApprovalRequired;
-  /** Warnings, such as about steps that bypass permission checks, or local detail or an event log that is not saved */
+  /** Warnings, such as about steps that bypass permission checks, local detail or an event log that is not saved, or a callback that failed */
   warnings?: string[];
 }
 
@@ -355,12 +375,17 @@ export class WorkflowExecutor {
       planPath: options.planPath,
       pushTimeoutMs: options.savePushTimeoutMs,
     });
+    const end: RunEnd = { isOver: false };
     try {
       // Before anything happens, and before the record is changed
       const notStarted = await saver?.claim();
       if (notStarted) throw notStarted;
-      return await this.run(workflow, options, saver);
+      return await this.run(workflow, options, saver, end);
+    } catch (error) {
+      await end.afterThrow?.();
+      throw error;
     } finally {
+      end.isOver = true;
       saver?.end();
     }
   }
@@ -380,6 +405,7 @@ export class WorkflowExecutor {
     workflow: ExecutorWorkflow & { inheritance_chain?: string[] },
     options: WorkflowExecuteOptions,
     saver: RunSaver | undefined,
+    end: RunEnd,
   ): Promise<WorkflowExecuteResult> {
     const startTime = Date.now();
     const phaseResults: PhaseExecuteResult[] = [];
@@ -417,7 +443,25 @@ export class WorkflowExecutor {
     const warnings: string[] = [];
     const report = (message: string): void => {
       warnings.push(message);
-      options.onWarning?.(message);
+      tell('onWarning', message);
+    };
+    // A callback reports and decides nothing. What it throws is text from outside the
+    // runner, so the caller hears of it, once for each callback, and the record does not
+    const failedCallbacks = new Set<CallbackName>();
+    const callbackFailed = (name: CallbackName, error: unknown): void => {
+      if (end.isOver || failedCallbacks.has(name)) return;
+      failedCallbacks.add(name);
+      const text = found(() => String(error instanceof Error ? error.message : error));
+      report(`The callback ${name} failed, which changes nothing about the run${text ? `: ${text}` : ''}`);
+    };
+    const tell: Tell = (name, ...args) => {
+      try {
+        const callback = options[name] as ((...given: unknown[]) => unknown) | undefined;
+        // It can be an async function too. The run does not wait for it
+        void Promise.resolve(callback?.apply(options, args)).catch((error: unknown) => callbackFailed(name, error));
+      } catch (error) {
+        callbackFailed(name, error);
+      }
     };
     const warn = (message: string, code: RunWarningCode, steps?: number): void => {
       try {
@@ -438,13 +482,6 @@ export class WorkflowExecutor {
       report("The run's event log (events.jsonl) could not be written, so events are missing from it"));
     runState?.onFactNotWritten((field) =>
       report(`The run's record lacks a value of ${field}: it is not in the form that the record allows`));
-    runState?.begin({
-      cli_version: options.cliVersion,
-      // A harness can load others, from the project's settings: with none to name here, they are not known
-      plugins: pluginFacts(plugins, workingDirectory),
-      inheritance_chain: workflow.inheritance_chain,
-      workflow_hash: workflowHash(options.plannedWorkflow ?? workflow),
-    });
     // Output and error text go to the run's local detail, never to its committed state file
     const detail = runState && new RunDetail(runState, {
       workingDirectory: options.workingDirectory || process.cwd(),
@@ -459,8 +496,10 @@ export class WorkflowExecutor {
       // It can be an async function too
       void Promise.resolve(found(() => options.onDetailArchive?.(outcome))).catch(() => undefined);
     };
+    let hasEnded = false;
     /** End a stop whose state is saved. The run fails after all when its last save shows another runner */
     const closeOut = async (): Promise<RunSaveErrorCode | undefined> => {
+      hasEnded = true;
       await archiveDetail();
       if (!saver || saver.refused) return undefined;
       await saver.save();
@@ -469,6 +508,46 @@ export class WorkflowExecutor {
       await archiveDetail();
       return 'other_runner';
     };
+    // The phase and the step attempt that the record has no end of yet
+    let openPhase: string | undefined;
+    let openStep: { phase: string; id: string } | undefined;
+    /** End the run, unless it has ended, when something threw that the run has no end of its own for */
+    const afterThrow = async (): Promise<void> => {
+      if (!runState || hasEnded) return;
+      const parts: Array<() => unknown> = [
+        (): void => {
+          const isCutOff = openStep && runState.state.phases[openStep.phase]?.steps[openStep.id]?.status === 'in_progress';
+          if (openStep && isCutOff) runState.finishStep(openStep.phase, openStep.id, { result: 'failure' });
+        },
+        (): unknown => openPhase && runState.finishPhase(openPhase),
+        (): unknown => (saver?.refused ? runState.finish(SAVE_ERRORS.other_runner, 'other_runner') : runState.finish(RUN_FAILED, 'run_failed')),
+        closeOut,
+      ];
+      for (const part of parts) {
+        try {
+          await part();
+        } catch {
+          // What was thrown first is what the caller gets
+        }
+      }
+    };
+    /** End the run in the way that `write` does. When that throws, `afterThrow` ends it */
+    const endWith = async (write: () => unknown): Promise<void> => {
+      try {
+        await write();
+        await closeOut();
+      } catch {
+        // What was thrown first is what the caller gets
+      }
+    };
+    runState?.begin({
+      cli_version: options.cliVersion,
+      // A harness can load others, from the project's settings: with none to name here, they are not known
+      plugins: pluginFacts(plugins, workingDirectory),
+      inheritance_chain: workflow.inheritance_chain,
+      workflow_hash: workflowHash(options.plannedWorkflow ?? workflow),
+    });
+    end.afterThrow = afterThrow;
     const failedResult = (code: RunSaveErrorCode): WorkflowExecuteResult => ({
       status: 'failed',
       phases: phaseResults,
@@ -489,8 +568,7 @@ export class WorkflowExecutor {
     try {
       bypass = this.checkPermissionModes(workflow, options, cliOverrides);
     } catch (error) {
-      runState?.finish(error instanceof Error ? error.message : String(error), 'unknown_permission_mode');
-      await closeOut();
+      await endWith(() => runState?.finish(error instanceof Error ? error.message : String(error), 'unknown_permission_mode'));
       throw error;
     }
     if (bypass.length > 0) warn(bypassWarning(bypass), 'permissions_bypassed', bypass.length);
@@ -550,8 +628,9 @@ export class WorkflowExecutor {
       }
 
       // Execute phase
-      options.onPhaseStart?.(phaseName);
+      tell('onPhaseStart', phaseName);
       runState?.startPhase(phaseName);
+      openPhase = phaseName;
       const phaseStartTime = Date.now();
       const stepResults: StepExecuteResult[] = [];
       let phaseFailed = false;
@@ -576,7 +655,7 @@ export class WorkflowExecutor {
           stepsAlreadyCompleted++;
           totalStepsCompleted++;
           globalStepIndex++;
-          options.onStepSkipped?.(phaseName, step, 'already completed in this run');
+          tell('onStepSkipped', phaseName, step, 'already completed in this run');
           continue;
         }
 
@@ -589,7 +668,7 @@ export class WorkflowExecutor {
             const reason = gates.map((gate) => gate.text).join('; ');
             awaitingApproval = { phase: phaseName, step_id: step.id, reason };
             runState?.awaitApproval(phaseName, step.id, reason, gates.map((gate) => gate.code));
-            options.onApprovalRequired?.(phaseName, step, reason);
+            tell('onApprovalRequired', phaseName, step, reason);
             break;
           }
         }
@@ -613,7 +692,7 @@ export class WorkflowExecutor {
           break;
         }
 
-        options.onStepStart?.(phaseName, step, i, phase.steps.length);
+        tell('onStepStart', phaseName, step, i, phase.steps.length);
 
         const runtimeConfig = this.stepRuntimeConfig(step, phaseDefaults, workflow.defaults, cliOverrides);
 
@@ -671,6 +750,7 @@ export class WorkflowExecutor {
           context.runtimeConfig = attemptConfig;
           const facts = this.stepFacts(step, phaseName, workflow, attemptConfig, context);
           context.sessionId = facts.session_id;
+          openStep = { phase: phaseName, id: step.id };
           runState?.startStep(phaseName, step.id, facts);
           if (runState) ran.push({ phase: phaseName, step: step.id, attempt: runState.stepAttempts(phaseName, step.id) });
           // A shell step keeps its output instead
@@ -679,18 +759,19 @@ export class WorkflowExecutor {
           try {
             result = await this.dispatchWithTranscript(transcript, step, phaseName, workflow, attemptConfig, context);
           } catch (error) {
-            detail?.writeStepFile(phaseName, step.id, 'error.txt', error instanceof Error ? error.message : String(error));
-            runState?.finishStep(phaseName, step.id, {
-              result: 'failure',
-              error: EXECUTOR_THREW,
-              duration_ms: Date.now() - attemptStartTime,
-              decided_by: 'executor_error',
+            await endWith(async () => {
+              detail?.writeStepFile(phaseName, step.id, 'error.txt', error instanceof Error ? error.message : String(error));
+              runState?.finishStep(phaseName, step.id, {
+                result: 'failure',
+                error: EXECUTOR_THREW,
+                duration_ms: Date.now() - attemptStartTime,
+                decided_by: 'executor_error',
+              });
+              await saver?.save();
+              runState?.finishPhase(phaseName);
+              if (saver?.refused) runState?.finish(SAVE_ERRORS.other_runner, 'other_runner');
+              else runState?.finish(`Step ${phaseName}:${step.id} failed: ${EXECUTOR_THREW}`, 'step_failed');
             });
-            await saver?.save();
-            runState?.finishPhase(phaseName);
-            if (saver?.refused) runState?.finish(SAVE_ERRORS.other_runner, 'other_runner');
-            else runState?.finish(`Step ${phaseName}:${step.id} failed: ${EXECUTOR_THREW}`, 'step_failed');
-            await closeOut();
             throw error;
           }
           // The step's own FABER response block decides its status
@@ -709,8 +790,9 @@ export class WorkflowExecutor {
             loaded: result.loaded,
             facts_not_written: result.facts_not_written,
           });
+          openStep = undefined;
           await saver?.save();
-          options.onStepComplete?.(phaseName, step, result);
+          tell('onStepComplete', phaseName, step, result);
 
           if (saver?.refused) {
             saveError = 'other_runner';
@@ -729,6 +811,7 @@ export class WorkflowExecutor {
             phaseDefaults,
             cliOverrides,
             options,
+            tell,
             runId,
             detail,
             budgetLeftUsd: budgetLeft(),
@@ -738,7 +821,7 @@ export class WorkflowExecutor {
           saveError = failure.saveError;
           if (failure.action !== 'retry') break;
           retriesUsed.set(phaseName, (retriesUsed.get(phaseName) ?? 0) + 1);
-          options.onStepRetry?.(phaseName, step, attempt + 1, failure.reason ?? 'retry');
+          tell('onStepRetry', phaseName, step, attempt + 1, failure.reason ?? 'retry');
         }
 
         if (result === undefined) {
@@ -798,7 +881,8 @@ export class WorkflowExecutor {
       });
 
       runState?.finishPhase(phaseName);
-      options.onPhaseComplete?.(phaseName, phaseStatus);
+      openPhase = undefined;
+      tell('onPhaseComplete', phaseName, phaseStatus);
 
       if (phaseFailed) {
         workflowFailed = true;
@@ -1101,7 +1185,7 @@ export class WorkflowExecutor {
    * is recorded and no retry is used up: the run stops for its saves.
    */
   private async handleFailure(failed: FailedAttempt): Promise<FailureDecision> {
-    const { step, phaseName, phase, workflow, attempt, retriesUsed, options } = failed;
+    const { step, phaseName, phase, workflow, attempt, retriesUsed, options, tell } = failed;
     const onFailure = this.resolveResultHandling(step, phase, workflow).on_failure.trim();
     if (onFailure === 'stop') return { action: 'stop' };
     if (onFailure === 'continue') return { action: 'continue' };
@@ -1132,7 +1216,7 @@ export class WorkflowExecutor {
       const handlerResult = await this.runFailureHandler(onFailure, failed, maxRetries);
       handlerStatus = handlerResult.status;
       handlerUsage = handlerResult.metadata;
-      options.onFailureHandler?.(phaseName, step, onFailure, handlerResult);
+      tell('onFailureHandler', phaseName, step, onFailure, handlerResult);
 
       const block = handlerResult.status === 'failure' ? null : findResponseBlock(handlerResult.output);
       const rawPlan = block?.recovery_plan;

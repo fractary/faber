@@ -445,6 +445,44 @@ describe('the record of a run', () => {
   });
 
   it.each([
+    ['startStep', { build: 'in_progress', test: 'pending' }],
+    ['finishStep', { build: 'failed', test: 'failed' }],
+    ['finishPhase', { build: 'completed', test: 'completed' }],
+    ['finish', { build: 'completed', test: 'completed' }],
+  ] as const)('matches the schemas when the runner itself failed at %s, and when that run is resumed', async (method, left) => {
+    const planPath = await writePlan({
+      id: 'breaks',
+      phases: {
+        build: { enabled: true, steps: [{ id: 'compile', name: 'Compile', prompt: '!true' }, { id: 'test', name: 'Test', prompt: '!true' }] },
+      },
+    });
+    const plan = readJson(planPath);
+    const runState = RunStateStore.create(path.dirname(planPath), { planId: plan.id, workId: '7', workflowId: 'breaks', phases: plan.workflow.phases });
+    const write = (runState[method] as (...args: unknown[]) => unknown).bind(runState);
+    let broke = false;
+    jest.spyOn(runState, method).mockImplementation(((...args: unknown[]) => {
+      // Once, and at the second step when it is about a step
+      const isHere = method.endsWith('Step') ? args[1] === 'test' : method === 'finish' || args[0] === 'build';
+      if (broke || !isHere) return write(...args);
+      broke = true;
+      throw new Error('purple-walrus');
+    }) as never);
+    await expect(new WorkflowExecutor(ExecutorRegistry.createDefault()).execute(toExecutorWorkflow(plan.workflow), {
+      workId: '7', workingDirectory: root, runState, onStepComplete: () => { throw new Error('purple-walrus'); },
+    })).rejects.toThrow('purple-walrus');
+
+    const state = readValidState(runState.statePath);
+    expect(state).toMatchObject({ status: 'failed', error: 'The run failed', phases: { build: { status: left.build, steps: { compile: { status: 'completed' }, test: { status: left.test } } } } });
+    const events = eventLog(planPath);
+    expect(events.slice(-2)).toMatchObject([{ type: 'workflow_error', error: { code: 'run_failed' } }, { type: 'checkpoint' }]);
+    expect(JSON.stringify([state, events])).not.toContain('purple-walrus');
+
+    await execute(planPath, '--resume', runState.runId);
+    expect(readValidState(runState.statePath)).toMatchObject({ status: 'completed', phases: { build: { steps: { compile: { attempts: 1 } } } } });
+    expect(eventLog(planPath).slice(-2)).toMatchObject([{ type: 'workflow_complete' }, { type: 'checkpoint' }]);
+  });
+
+  it.each([
     ['its id', 'Acme-Widgets', 'acme-widgets-7'],
     ['its folder, without an id', undefined, 'Acme_Widgets'],
   ])('is not begun for a plan whose ID does not fit, from %s', async (_source, id, folder) => {
