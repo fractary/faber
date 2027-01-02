@@ -180,6 +180,8 @@ fractary-faber workflow-execute --resume {run_id}
 
 A run's transcripts, command output and step notes stay on the machine, in a `detail/` folder that git ignores. `runs.detail_archive` names an entry under `file.handlers`, and `workflow-execute` then sends the detail there each time a run stops. It has no default: without it, no detail leaves the machine. A storage that is configured for logs is not used instead.
 
+The transcript in `detail/` is the one copy of a step's session. The runner tells the harness to keep none of its own, so such a session cannot be opened again with the harness's own resume. The session gets no connector of the account that is signed in on the machine. The servers that the step and the project name stay.
+
 ```yaml
 faber:
   runs:

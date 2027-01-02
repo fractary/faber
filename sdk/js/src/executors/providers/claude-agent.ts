@@ -85,6 +85,15 @@ function sessionModel(context: ClaudeAgentExecuteOptions, config: StepExecutorCo
   return context.runtimeConfig?.model || config.model || DEFAULT_MODEL;
 }
 
+/**
+ * The environment of every session: the process's own as it is now, since the Agent SDK's
+ * `env` replaces it, and the harness's switch that keeps out the cloud connectors of the
+ * account that is signed in on the machine. `settingSources` does not keep them out.
+ */
+function sessionEnvironment(): Record<string, string | undefined> {
+  return { ...process.env, ENABLE_CLAUDEAI_MCP_SERVERS: 'false' };
+}
+
 export class ClaudeAgentExecutor implements Executor {
   readonly provider = 'claude-agent';
 
@@ -283,6 +292,11 @@ export class ClaudeAgentExecutor implements Executor {
           }),
           ...(extendedContext.sessionId && { sessionId: extendedContext.sessionId }),
           ...(runtimeConfig.settings && { settings: runtimeConfig.settings }),
+
+          env: sessionEnvironment(),
+
+          // The run's transcript is the one copy of a session, and no session is resumed
+          persistSession: false,
 
           // A CLI run has no one to answer a permission prompt, so a tool call
           // that needs permission is denied unless allowedTools or the project's

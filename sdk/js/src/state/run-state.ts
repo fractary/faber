@@ -378,7 +378,7 @@ function byStartedAtDesc(a: RunState, b: RunState): number {
 // committed. So each number is checked here, where it is written: one that is not
 // real was not reported. Then it is absent, and never zero, null or text.
 
-/** A cost or a duration */
+/** A duration, or a cost before it is rounded */
 function amount(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
@@ -399,27 +399,36 @@ function tokenCount(value: unknown): RunTokens | undefined {
   return { input: counts.input, output: counts.output };
 }
 
+/**
+ * A cost in USD, rounded to a millionth of a dollar. Every cost in the state file and in
+ * the event log comes from here, so the log's lines add up to the totals. One that is too
+ * large to round was not reported: JSON has no infinite number.
+ */
+function cost(value: unknown): number | undefined {
+  const usd = amount(value);
+  return usd === undefined ? undefined : amount(Math.round(usd * 1e6) / 1e6);
+}
+
 /** Cost and tokens of a session, or their totals: only what was reported */
 function usage(costUsd: unknown, tokens: unknown): { cost_usd?: number; tokens_used?: RunTokens } {
-  const cost = amount(costUsd);
+  const usd = cost(costUsd);
   const count = tokenCount(tokens);
-  return { ...(cost !== undefined && { cost_usd: cost }), ...(count && { tokens_used: count }) };
+  return { ...(usd !== undefined && { cost_usd: usd }), ...(count && { tokens_used: count }) };
 }
 
 /** Add a session's cost and tokens to a step's or a run's totals */
 function addUsage(
   totals: { cost_usd?: number; tokens_used?: RunTokens },
-  { cost_usd: cost, tokens_used: tokens }: ReturnType<typeof usage>
+  { cost_usd: usd, tokens_used: tokens }: ReturnType<typeof usage>
 ): void {
   // Totals in a state file from before the numbers were checked can be bad too
   const before = usage(totals.cost_usd, totals.tokens_used);
   if (before.cost_usd === undefined) delete totals.cost_usd;
   if (before.tokens_used === undefined) delete totals.tokens_used;
-  if (cost !== undefined) {
-    // Rounded to a millionth of a dollar, so sums of floats stay readable
-    const sum = Math.round(((before.cost_usd ?? 0) + cost) * 1e6) / 1e6;
-    // JSON has no infinite number
-    if (Number.isFinite(sum)) totals.cost_usd = sum;
+  if (usd !== undefined) {
+    // A sum of two rounded floats can have noise again
+    const sum = cost((before.cost_usd ?? 0) + usd);
+    if (sum !== undefined) totals.cost_usd = sum;
   }
   if (tokens) {
     totals.tokens_used = {

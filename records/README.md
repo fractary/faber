@@ -129,6 +129,8 @@ In a folder's name, each character of the step's ID that is not a letter, a digi
 - An executor that hands over no message, such as one that calls a model's API: two lines, `{"type":"request","provider":…,"model":…,"prompt":…}` and `{"type":"response","status":…,"output":…}`. The prompt is the step's own, before the executor changes it. An executor that threw has the status `failure` and an empty `output`, and its message is in `error.txt`.
 - `{"type":"not_written","reason":"not_json"}` stands for a message that JSON has no form for.
 
+The runner tells the harness to keep no copy of a session, so the transcript in `detail/` is the one copy, and a step's session cannot be opened again with the harness's own resume. A session also gets no connector of the account that is signed in on the machine. The servers that the step and the project name stay.
+
 When a line cannot be added midway, because the file is gone or is no longer a plain one, no line comes after it, and the log has a `warning` with the code `transcript_not_written`, once while the command runs.
 
 **The archive.** A project can name a storage for detail: `faber.runs.detail_archive` in `.fractary/config.yaml` is the name of an entry under `file.handlers`. At every stop (the run completes, fails, pauses, waits for an approval, or ends early) the runner sends each file that is new or has changed, once the state of the stop is saved. Nothing is deleted, here or in storage. The key of a file, under the storage's own prefix or folder, is:
