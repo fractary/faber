@@ -332,9 +332,7 @@ export interface StepRuntimeConfig {
   /**
    * A Claude settings file applied to the step's session on top of the
    * project's settings (Agent SDK `settings`), such as the permissions an eval
-   * grants. Set for a whole run, never by a workflow. The session gets the file's
-   * content, so a permission rule in it whose path starts with one `/` does not
-   * count from the file's folder.
+   * grants. Set for a whole run, never by a workflow.
    */
   settings?: string;
 }
