@@ -532,7 +532,9 @@ describe('the record of a run from its last save', () => {
       expect(ran).toEqual([]);
       const isRestored = what === 'behind' || what === 'state';
       for (const dryRun of [true, false]) {
-        expect(await restore(here, { dryRun })).toMatchObject(isRestored ? { restored: what } : { unsaved: 0 });
+        // What the restore knows, it refuses itself
+        if (isRestored) expect(await restore(here, { dryRun })).toMatchObject({ restored: what });
+        else expect(await refused(reason, { dryRun })).toContain('--restore');
         expect(onDisk()).toEqual(dryRun || !isRestored ? before : [inLast[0], inLast[1], what === 'state' ? before[2] : inLast[2]]);
       }
       expect(fs.existsSync(path.join(folder(), suffix(), 'detail', 'replaced'))).toBe(false);
@@ -575,11 +577,11 @@ describe('the record of a run from its last save', () => {
       const old = onDisk();
       git(here, 'add', '-A');
       // Staged is not committed
-      expect(await restore()).toEqual({ unsaved: 0 });
+      await refused('copy_behind');
       commit(here, 'the old record');
       fs.appendFileSync(path.join(folder(), names()[1]), ' ');
       git(here, 'update-index', '--assume-unchanged', path.join(folder(), names()[1]));
-      expect(await restore()).toEqual({ unsaved: 0 });
+      await refused('copy_behind');
       write(1, (old[1] ?? '').replace(/\n/g, '\r\n'));
       expect(await restore()).toEqual({ restored: 'behind', unsaved: 0 });
       expect(onDisk()).toEqual(last);
@@ -682,8 +684,7 @@ describe('the record of a run from its last save', () => {
       await stopped();
       change();
       const before = onDisk();
-      expect(await restore()).toEqual({ unsaved: 0 });
-      expect(onDisk()).toEqual(before);
+      expect(await refused(reason)).toContain('--restore');
       await expect(execute()).rejects.toMatchObject({ reason, message: expect.stringContaining('--restore') });
 
       const replaced = path.join(folder(), suffix(), 'detail', 'replaced');
@@ -742,6 +743,186 @@ describe('the record of a run from its last save', () => {
       expect(fs.readdirSync(path.join(folder(), suffix())).sort()).toEqual(['detail', 'events.jsonl']);
     });
 
+    /** Have the remote do something before it answers */
+    const meanwhile = (command: string): void => void git(here, 'config', 'remote.origin.uploadpack', `${command}; git-upload-pack`);
+
+    it.each<[string, () => string]>([
+      ['its state is written', (): string => `echo '{"run_id":"x"}' > '${path.join(folder(), names()[1])}'`],
+      ['its log is written', (): string => `echo '{}' >> '${path.join(folder(), names()[2])}'`],
+      ['its state is removed', (): string => `rm '${path.join(folder(), names()[1])}'`],
+      ['a session finishes a step', (): string => `mkdir '${path.join(folder(), suffix(), 'events')}'; echo '{"type":"step_complete","phase":"build","step":"four"}' > '${path.join(folder(), suffix(), 'events', '001-step_complete.json')}'`],
+    ])('is not overwritten when, while the remote is asked, %s', async (_label, change) => {
+      await stopped(here, { save: 'push' });
+      for (const replace of [false, true]) {
+        fs.rmSync(path.join(folder(), suffix(), 'events'), { recursive: true, force: true });
+        earlier().forEach((content, i) => write(i + 1, content));
+        meanwhile(change());
+        const error = await restore(here, { mode: 'push', replace }).then(() => undefined, (thrown: unknown) => thrown);
+        expect(error).toMatchObject({ name: 'RunNotStartedError', reason: 'record_changed', message: expect.stringContaining('changed while') });
+        // Neither of the two is the one in the save
+        expect(onDisk()[1]).not.toBe(inSave()[1]);
+        expect(onDisk()[2]).not.toBe(inSave()[2]);
+        expect(fs.existsSync(path.join(folder(), suffix(), 'detail', 'replaced', '1'))).toBe(false);
+        expect(fs.existsSync(path.join(folder(), suffix(), '.restore'))).toBe(false);
+      }
+    });
+
+    it.each([0, 1, 2])('is not overwritten when it was not here and file %i appears while the remote is asked', async (i) => {
+      await stopped(here, { save: 'push' });
+      removeRecord();
+      const file = path.join(folder(), names()[i]);
+      meanwhile(`mkdir -p '${path.dirname(file)}'; echo mine > '${file}'`);
+      const error = await restore(here, { mode: 'push' }).then(() => undefined, (thrown: unknown) => thrown);
+      expect(error).toMatchObject({ reason: 'record_changed' });
+      expect(onDisk()).toEqual([0, 1, 2].map((each) => (each === i ? 'mine\n' : null)));
+    });
+
+    it('is refused over a runner that is alive, and not over its age', async () => {
+      await stopped();
+      write(1, olderByHand());
+      const runner = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      try {
+        fs.writeFileSync(path.join(aliveFolder(here), `${runId}.alive`), JSON.stringify({ host: os.hostname(), pid: runner.pid }));
+        await refused('runner_alive');
+      } finally {
+        const gone = new Promise((resolve) => runner.once('exit', resolve));
+        runner.kill('SIGKILL');
+        await gone;
+      }
+    });
+
+    it('counts a step that a session finished, which is in its own folder of events', async () => {
+      await stopped();
+      const folderOfEvents = path.join(folder(), suffix(), 'events');
+      const event = (name: string, content: unknown): void => {
+        fs.rmSync(folderOfEvents, { recursive: true, force: true });
+        fs.mkdirSync(folderOfEvents);
+        fs.writeFileSync(path.join(folderOfEvents, name), typeof content === 'string' ? content : JSON.stringify(content, null, 2));
+      };
+      const state = path.join(folder(), names()[1]);
+      const done = { event_id: 1, type: 'step_complete', phase: 'build', step: 'four' };
+      // What the save has too, what did not finish a step, and what is no event
+      for (const [name, content] of [['001-step_complete.json', { ...done, step: 'two' }], ['001-step_start.json', { ...done, type: 'step_start' }], ['.next-id', '2']] as const) {
+        fs.rmSync(state);
+        event(name, content);
+        expect(await restore()).toMatchObject({ restored: 'missing' });
+      }
+      for (const content of [done, { ...done, status: 'completed' }]) {
+        fs.rmSync(state, { force: true });
+        event('1204-step_complete.json', content);
+        expect(await refused('copy_behind')).toContain('build:four');
+      }
+      // Of one that cannot be read nothing is known
+      fs.writeFileSync(path.join(dir, 'event.json'), JSON.stringify(done));
+      for (const make of [
+        (): void => event('001-step_complete.json', '{"cut'), (): void => event('001-step_complete.json', JSON.stringify({ ...done, message: 'x'.repeat(2 * 1024 * 1024) })),
+        (): void => { event('x', ''); fs.symlinkSync(path.join(dir, 'event.json'), path.join(folderOfEvents, '001-step_complete.json')); },
+        (): void => { fs.rmSync(folderOfEvents, { recursive: true }); fs.symlinkSync(dir, folderOfEvents); },
+      ]) {
+        make();
+        expect(await refused('copy_behind')).not.toContain('build:four');
+      }
+      fs.rmSync(folderOfEvents);
+      event('001-step_complete.json', done);
+      // An older record too
+      earlier().forEach((content, i) => write(i + 1, content));
+      expect(await refused('copy_behind')).toContain('build:four');
+      await expect(execute()).rejects.toMatchObject({ reason: 'copy_behind', message: expect.stringContaining('build:four') });
+      expect(await restore(here, { replace: true })).toMatchObject({ restored: 'replaced', again: ['build:four'] });
+      expect(fs.existsSync(path.join(folderOfEvents, '001-step_complete.json'))).toBe(true);
+    });
+
+    it('whose state is a link is refused in the same words with and without replacement, and by the start', async () => {
+      await stopped();
+      const state = path.join(folder(), names()[1]);
+      const real = path.join(dir, 'real.json');
+      for (const content of [onDisk()[1] ?? '', older()]) {
+        fs.writeFileSync(real, content);
+        fs.rmSync(state);
+        fs.symlinkSync(real, state);
+        const messages = [await refused('record_not_readable'), await refused('record_not_readable', { replace: true })];
+        expect(messages[0]).toContain('is a link and not a plain file');
+        expect(messages[0]).not.toContain('--restore');
+        expect(messages[1]).toBe(messages[0]);
+        await expect(execute()).rejects.toMatchObject({ reason: 'record_not_readable', message: messages[0] });
+        expect(fs.readFileSync(real, 'utf-8')).toBe(content);
+      }
+      fs.rmSync(state);
+      expect(await restore()).toMatchObject({ restored: 'missing' });
+    });
+
+    it('does not name a step again that the save has as skipped', async () => {
+      await stopped();
+      changeSave((saved) => {
+        saved.phases.build.steps.two = { status: 'skipped' };
+        saved.phases.build.steps.three = { status: 'pending' };
+        return saved;
+      });
+      write(1, JSON.stringify({ ...stateHere(), error_code: 'other_runner' }));
+      expect(await refused('copy_refused')).not.toContain('build:two');
+      expect(await restore(here, { replace: true })).toMatchObject({ again: ['build:three'] });
+    });
+
+    it('is looked for in the last thousand saves, with few calls to git', async () => {
+      await stopped();
+      const [last, log] = [onDisk()[1] ?? '', onDisk()[2] ?? ''];
+      const [state] = earlier();
+      const as1 = 'FABER runner <runner@faber.invalid>';
+      const one = (i: number): string => state.replace(/"updated_at": "[^"]*"/, `"updated_at": "2020-01-01T00:00:00.${String(i).padStart(4, '0')}Z"`);
+      const blobOf = (content: string): string => `data ${Buffer.byteLength(content)}\n${content}\n`;
+      const input = Array.from({ length: 1200 }, (_each, i) =>
+        `commit refs/heads/made\ncommitter ${as1} ${i + 1} +0000\ndata 1\nx\n${i === 0 ? `from ${tip()}\n` : ''}M 100644 inline ${names()[1]}\n${blobOf(i === 1199 ? last : one(i))}`).join('');
+      execFileSync('git', ['fast-import', '--quiet'], { cwd: here, input });
+      git(here, 'update-ref', refName(), 'refs/heads/made');
+      const bin = path.join(dir, 'bin');
+      fs.mkdirSync(bin);
+      const real = execFileSync('which', ['git'], { encoding: 'utf-8' }).trim();
+      fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\necho x >> '${dir}/calls'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+      const before = process.env.PATH;
+      const count = async (run: () => Promise<unknown>): Promise<number> => {
+        fs.writeFileSync(path.join(dir, 'calls'), '');
+        process.env.PATH = `${bin}:${before}`;
+        try {
+          await run();
+        } finally {
+          process.env.PATH = before;
+        }
+        return fs.readFileSync(path.join(dir, 'calls'), 'utf-8').split('\n').length;
+      };
+      write(1, one(100));
+      expect(await count(() => refused('copy_behind'))).toBeLessThan(40);
+      write(1, one(300));
+      expect(await count(async () => expect(await restore()).toMatchObject({ restored: 'state' }))).toBeLessThan(40);
+      expect(onDisk().slice(1)).toEqual([last, log]);
+    });
+
+    it('goes on with a notice when its log has steps as completed that its state does not', async () => {
+      await stopped();
+      const last = onDisk()[2] ?? '';
+      const save = git(here, 'rev-list', '--first-parent', refName()).split('\n').find((each) =>
+        execFileSync('git', ['show', `${each}:${names()[1]}`], { cwd: here, encoding: 'utf-8' }) === older()) ?? '';
+      write(1, older());
+      git(here, 'update-ref', refName(), save);
+      // The save and the state agree, and the log says more: the third step, and one that the plan does not have
+      write(2, `${last}${line('step_complete', 'gone')}`);
+      expect(await restore()).toEqual({ unsaved: 0 });
+      const told: string[] = [];
+      const result = await execute(here, { onWarning: (message) => { told.push(`${ran.length} ${message}`); } });
+      expect(result).toMatchObject({ run_status: 'completed' });
+      expect(ran).toEqual(['three', 'four']);
+      expect(told).toEqual([expect.stringMatching(/^0 .*build:three.*state/)]);
+      expect(told[0]).not.toMatch(/two|four|gone/);
+      expect(result.warnings).toEqual([told[0].slice(2)]);
+      expect(events().filter(({ type }) => type === 'warning')).toEqual([]);
+    });
+
+    it('goes on without a notice when its state has all that its log has', async () => {
+      await stopped();
+      const onWarning = jest.fn();
+      expect(await execute(here, { onWarning })).toMatchObject({ run_status: 'completed' });
+      expect(onWarning).not.toHaveBeenCalled();
+    });
+
     it('and has refused saves on its own ref goes on once that ref is deleted and fetched', async () => {
       await stopped(here, { save: 'push' });
       const other = clone('other');
@@ -757,7 +938,7 @@ describe('the record of a run from its last save', () => {
 
       git(here, 'update-ref', '--no-deref', '-d', refName());
       await fetchRuns(here, [runId]);
-      expect(await restore(here, { mode: 'push' })).toEqual({ unsaved: 0 });
+      await refused('copy_differs', { mode: 'push' });
       expect(await restore(here, { replace: true, mode: 'push' })).toMatchObject({ restored: 'replaced' });
       expect(onDisk(here)).toEqual(onDisk(other));
       expect(await execute(here, { save: 'push' })).toMatchObject({ run_status: 'completed' });

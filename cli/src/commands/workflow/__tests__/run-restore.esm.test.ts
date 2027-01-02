@@ -562,7 +562,7 @@ describe('a run on another machine', () => {
     fs.writeFileSync(path.join(dir, 'fixed'), '');
     const before = snapshot(first);
     const refused = await execute(first, '--resume', runId);
-    expect(refused).toMatchObject({ code: 1, err: [expect.stringContaining('build:three')] });
+    expect(refused).toMatchObject({ code: 1, out: '', err: [expect.stringContaining('build:three')] });
     expect(refused.err[0]).toContain(`--resume ${runId} --restore`);
     const dry = await execute(first, '--resume', runId, '--restore', '--dry-run');
     expect(dry).toMatchObject({ code: 0, out: expect.stringMatching(/build:three.*runs? again/) });
@@ -570,10 +570,39 @@ describe('a run on another machine', () => {
     expect(fs.existsSync(path.join(dir, 'ran'))).toBe(false);
     const { code, out } = await execute(first, '--resume', runId, '--restore');
     expect(code).toBe(0);
-    expect(out).toMatch(/build:three.*runs? again/);
+    expect(out).toMatch(/build:three.*not in that save.*runs? again when the run gets to it/);
     expect(out.indexOf('build:three')).toBeLessThan(out.indexOf('Phase build'));
     expect(ran()).toEqual(['three', 'four']);
     expect(fs.readdirSync(path.join(folder(first), suffix, 'detail', 'replaced', '1')).sort()).toEqual(['events.jsonl', `state-${suffix}.json`]);
+  });
+
+  it('whose log knows more than its state and its save goes on with one warning line, and runs the steps again', async () => {
+    await execute(first, writePlan(first));
+    const runId = runIdOf(first);
+    const state = path.join(folder(first), `state-${runId.split('-run-')[1]}.json`);
+    const log = path.join(folder(first), runId.split('-run-')[1], 'events.jsonl');
+    const whole = fs.readFileSync(log, 'utf-8');
+    const at = earlier(first, runId, 2)[0];
+    const save = git(first, 'rev-list', '--first-parent', `refs/faber/runs/${runId}`).split('\n')
+      .find((each) => git(first, 'show', `${each}:${path.basename(state)}`) === at.trim()) ?? '';
+    process.env.FABER_RUNS_SAVE = 'local';
+    for (const options of [[], ['--json']]) {
+      fs.writeFileSync(state, at);
+      fs.writeFileSync(log, whole);
+      git(first, 'update-ref', `refs/faber/runs/${runId}`, save);
+      fs.rmSync(path.join(dir, 'ran'));
+      const { code, out } = await execute(first, '--resume', runId, ...options);
+      // The exit code is that of the last step, as without it
+      expect(code).toBe(1);
+      expect(ran()).toEqual(['three', 'four']);
+      if (options.length > 0) {
+        expect(JSON.parse(out).data.warnings).toEqual([expect.stringContaining('build:three')]);
+        continue;
+      }
+      const lines = out.split('\n').filter((each) => each.startsWith('⚠'));
+      expect(lines).toEqual([expect.stringMatching(/build:three.*run again|build:three.*runs again/)]);
+      expect(out.indexOf('⚠')).toBeLessThan(out.indexOf('Phase: BUILD'));
+    }
   });
 
   it('is not replaced by `--restore` when it goes on from its last save: nothing is to restore', async () => {
