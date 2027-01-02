@@ -259,7 +259,7 @@ class RunRestorer {
       if (hasPlan) return undefined;
       what = { why: 'plan', names: [] };
     } else if (ours?.status === 'completed' && theirs?.status !== 'completed') {
-      throw this.refusal('record_complete', `its record here is complete, and its last save, ${this.repo.name}, is not, and the two went on in different ways. No save that is not complete takes the place of a complete record. To go on from that save all the same, move the record here away`);
+      throw this.refusal('record_complete', `its record here is complete, and its last save, ${this.repo.name}, is not, and the record here does not go on from it. No save that is not complete takes the place of a complete record. To go on from that save all the same, move the record here away`);
     } else if (replace) {
       // The save as a whole, so that what is kept is a whole record too
       const names = this.writeOrder(log);
