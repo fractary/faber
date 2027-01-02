@@ -124,6 +124,13 @@ describe('a run on another machine', () => {
     const onDisk = fs.existsSync(path.join(folder(root), `state-${suffix}.json`)) ? parse((name) => fs.readFileSync(path.join(folder(root), name), 'utf-8')) : undefined;
     return { onDisk, saved: parse((name) => execFileSync('git', ['show', `refs/faber/runs/${runId}:${name}`], { cwd: root, encoding: 'utf-8' })) };
   }
+  /** The state and the log of the save that was made once so many steps were completed */
+  const earlier = (root: string, runId: string, completed: number): string[] => {
+    const suffix = runId.split('-run-')[1];
+    return git(root, 'rev-list', '--first-parent', `refs/faber/runs/${runId}`).split('\n')
+      .map((save) => [`state-${suffix}.json`, `${suffix}/events.jsonl`].map((name) => spawnSync('git', ['show', `${save}:${name}`], { cwd: root, encoding: 'utf-8' }).stdout))
+      .find(([state]) => state !== '' && JSON.parse(state).steps_completed.length === completed) ?? [];
+  };
   /** A run that stopped in its fourth step, and whose machine is gone */
   async function stoppedElsewhere(): Promise<string> {
     await execute(first, writePlan(first));
@@ -219,7 +226,7 @@ describe('a run on another machine', () => {
     const suffix = runId.split('-run-')[1];
     const log = path.join(folder(first), suffix, 'events.jsonl');
     const whole = fs.readFileSync(log, 'utf-8');
-    fs.writeFileSync(log, whole.split('\n').slice(0, 2).join('\n'));
+    fs.writeFileSync(log, earlier(first, runId, 1)[1]);
     const { code, out } = await execute(first, '--resume', runId);
     expect(code).toBe(1);
     expect(out).toContain('restored from its last save');
@@ -286,7 +293,8 @@ describe('a run on another machine', () => {
       }
       expect(snapshot(first)).toEqual(before);
       const { err } = await execute(first, '--resume', runId);
-      expect(await follow(first, err[0])).toMatchObject({ code: 0 });
+      expect(err[0]).toContain(planPath);
+      expect(await execute(first, planPath, '--resume', runId)).toMatchObject({ code: 0 });
       expect(snapshot(first)[0]).toEqual(before[0]);
       expect(record(linked, runId).onDisk?.state.status).toBe('completed');
       expect(path.dirname(planPath)).toBe(folder(linked));
@@ -343,7 +351,7 @@ describe('a run on another machine', () => {
       const { linked, runId } = await inWorktree();
       const own = path.join(folder(first), 'plan.json');
       const refused = await execute(first, '--resume', runId);
-      expect(refused.err[0]).toContain(`workflow-execute ${own} --resume ${runId}`);
+      expect(refused.err[0]).toContain(own);
       fs.writeFileSync(path.join(dir, 'fixed'), '');
       expect(await execute(first, own, '--resume', runId)).toMatchObject({ code: 0, out: expect.stringContaining(folder(first)) });
       expect(record(first, runId).onDisk?.state.status).toBe('completed');
@@ -357,12 +365,17 @@ describe('a run on another machine', () => {
       commit(first, 'with the record');
       const linked = path.join(dir, 'linked');
       git(first, 'worktree', 'add', '-q', '-b', 'feature/7', linked);
+      const third = path.join(dir, 'third');
+      git(first, 'worktree', 'add', '-q', '-b', 'feature/8', third);
       await execute(linked, '--resume', runId);
       fs.writeFileSync(path.join(dir, 'fixed'), '');
       const before = snapshot(first);
-      for (const options of [[], ['--restore'], ['--restore', '--dry-run']]) {
+      for (const options of [[], ['--restore'], ['--restore', '--dry-run'], ['--phase', 'evaluate', '--json']]) {
         const refused = await execute(first, '--resume', runId, ...options);
-        expect(refused).toMatchObject({ code: 1, out: '', err: [expect.stringContaining(path.join(folder(linked), 'plan.json'))] });
+        expect(refused).toMatchObject({ code: 1, out: '' });
+        // Each place that has it, and this one. What else was typed is not repeated, and not dropped
+        for (const root of [linked, third, first]) expect(refused.err[0]).toContain(path.join(folder(root), 'plan.json'));
+        expect(refused.err[0]).not.toContain('fractary-faber workflow-execute');
       }
       expect(snapshot(first)).toEqual(before);
       // There it goes on without a question, old copies elsewhere or not
@@ -494,14 +507,10 @@ describe('a run on another machine', () => {
   });
 
   it('whose state an old copy took the place of, beside a log that is longer than the saved one, runs no finished step again', async () => {
-    const planPath = writePlan(first);
-    await execute(first, planPath, '--phase', 'build');
+    await execute(first, writePlan(first));
     const runId = runIdOf(first);
     const [state, log] = [path.join(folder(first), `state-${runId.split('-run-')[1]}.json`), path.join(folder(first), runId.split('-run-')[1], 'events.jsonl')];
-    const old = JSON.parse(execFileSync('git', ['show', `refs/faber/runs/${runId}~1:${path.basename(state)}`], { cwd: first, encoding: 'utf-8' }));
-    await execute(first, '--resume', runId);
-    for (const [id, step] of Object.entries<any>(old.phases.build.steps)) if (id !== 'one') old.phases.build.steps[id] = { ...step, status: 'pending', attempts: undefined };
-    fs.writeFileSync(state, JSON.stringify(old));
+    fs.writeFileSync(state, earlier(first, runId, 1)[0]);
     const longer = `${fs.readFileSync(log, 'utf-8')}{"cut`;
     fs.writeFileSync(log, longer);
     fs.rmSync(path.join(dir, 'ran'));
@@ -511,6 +520,60 @@ describe('a run on another machine', () => {
     expect(out.split('\n').filter((line) => line.startsWith('Record:'))).toEqual([expect.stringContaining('state')]);
     expect(ran()).toEqual(['four']);
     expect(fs.readFileSync(log, 'utf-8').startsWith(longer)).toBe(true);
+  });
+
+  it('of which an old copy was committed is brought up to date in a fresh clone, and when git puts it back', async () => {
+    await execute(first, writePlan(first));
+    const runId = runIdOf(first);
+    const [state, log] = [path.join(folder(first), `state-${runId.split('-run-')[1]}.json`), path.join(folder(first), runId.split('-run-')[1], 'events.jsonl')];
+    const last = [state, log].map((file) => fs.readFileSync(file, 'utf-8'));
+    earlier(first, runId, 2).forEach((content, i) => fs.writeFileSync([state, log][i], content));
+    git(first, 'add', '-A');
+    commit(first, 'the record after two steps');
+    git(first, 'push', '-q', 'origin', 'main');
+    last.forEach((content, i) => fs.writeFileSync([state, log][i], content));
+    git(first, 'checkout', '--', '.');
+    const second = clone('second');
+    await runs(second, 'fetch');
+    fs.writeFileSync(path.join(dir, 'fixed'), '');
+    process.env.FABER_RUNS_SAVE = 'local';
+    for (const root of [first, second]) {
+      fs.rmSync(path.join(dir, 'ran'));
+      const { code, out } = await execute(root, '--resume', runId);
+      expect(code).toBe(0);
+      expect(out.split('\n').filter((each) => each.startsWith('Record:'))).toHaveLength(1);
+      expect(ran()).toEqual(['four']);
+      expect(fs.existsSync(path.join(folder(root), runId.split('-run-')[1], 'detail', 'replaced'))).toBe(false);
+    }
+  });
+
+  it('whose log alone knows of finished steps is restored only with `--restore`, which names them before they run again', async () => {
+    await execute(first, writePlan(first));
+    const runId = runIdOf(first);
+    const suffix = runId.split('-run-')[1];
+    // The saves after the second step were not written, and the state was put back to an older one
+    const at = earlier(first, runId, 2)[0];
+    const save = git(first, 'rev-list', '--first-parent', `refs/faber/runs/${runId}`).split('\n')
+      .find((each) => git(first, 'show', `${each}:state-${suffix}.json`) === at.trim()) ?? '';
+    fs.writeFileSync(path.join(folder(first), `state-${suffix}.json`), earlier(first, runId, 1)[0]);
+    git(first, 'update-ref', `refs/faber/runs/${runId}`, save);
+    process.env.FABER_RUNS_SAVE = 'local';
+    fs.rmSync(path.join(dir, 'ran'));
+    fs.writeFileSync(path.join(dir, 'fixed'), '');
+    const before = snapshot(first);
+    const refused = await execute(first, '--resume', runId);
+    expect(refused).toMatchObject({ code: 1, out: '', err: [expect.stringContaining('build:three')] });
+    expect(refused.err[0]).toContain(`--resume ${runId} --restore`);
+    const dry = await execute(first, '--resume', runId, '--restore', '--dry-run');
+    expect(dry).toMatchObject({ code: 0, out: expect.stringMatching(/build:three.*run again/) });
+    expect(snapshot(first)).toEqual(before);
+    expect(fs.existsSync(path.join(dir, 'ran'))).toBe(false);
+    const { code, out } = await execute(first, '--resume', runId, '--restore');
+    expect(code).toBe(0);
+    expect(out).toMatch(/build:three.*run again/);
+    expect(out.indexOf('build:three')).toBeLessThan(out.indexOf('Phase build'));
+    expect(ran()).toEqual(['three', 'four']);
+    expect(fs.readdirSync(path.join(folder(first), suffix, 'detail', 'replaced', '1')).sort()).toEqual(['events.jsonl', `state-${suffix}.json`]);
   });
 
   it('is not replaced by `--restore` when it goes on from its last save: nothing is to restore', async () => {
@@ -628,12 +691,8 @@ describe('a run on another machine', () => {
         await execute(second, '--resume', runId);
         git(second, 'update-ref', `refs/faber/runs/${runId}`, tip);
         fs.rmSync(path.join(dir, 'fixed'));
-        const inSave = (name: string) => execFileSync('git', ['show', `${tip}:${name}`], { cwd: second, encoding: 'utf-8' });
         if (kind === 'behind') {
-          fs.writeFileSync(log, inSave(`${suffix}/events.jsonl`).split('\n').slice(0, 3).join('\n'));
-          const old = JSON.parse(inSave(`state-${suffix}.json`));
-          old.phases.evaluate.steps.four = { status: 'pending' };
-          fs.writeFileSync(state, JSON.stringify(old));
+          earlier(second, runId, 1).forEach((content, i) => fs.writeFileSync([state, log][i], content));
         } else {
           fs.writeFileSync(log, fs.readFileSync(log, 'utf-8').replace('"started"', '"stARTed"'));
           // All of its steps are done, and only its end is not written
@@ -790,6 +849,31 @@ describe('a run on another machine', () => {
       expect(plain).toMatchObject({ code: 1, err: [] });
       expect(plain.out).toContain(`${bad}: not fetched`);
       expect(plain.out).not.toContain('did not answer');
+    });
+
+    it('says how to give it more time when a download did not end in time', async () => {
+      const runId = await stoppedElsewhere();
+      const second = clone('second');
+      git(second, 'config', 'remote.origin.uploadpack', `echo x >> '${dir}/calls'; [ $(wc -l < '${dir}/calls') -gt 1 ] && exec sleep 60; git-upload-pack`);
+      const plain = await runs(second, 'fetch', '--timeout', '3');
+      expect(plain).toMatchObject({ code: 1, err: [] });
+      for (const part of [`${runId}: not fetched`, '--timeout <seconds>', '3 seconds', 'whole']) expect(plain.out).toContain(part);
+      fs.rmSync(path.join(dir, 'calls'));
+      expect(JSON.parse((await runs(second, 'fetch', '--timeout', '3', '--json')).out)).toEqual({ runs: [{ run_id: runId, status: 'not_fetched', timed_out: true }] });
+      git(second, 'config', 'remote.origin.uploadpack', 'exec sleep 60');
+      for (const list of [[], ['--list']]) {
+        const refused = await runs(second, 'fetch', '--timeout', '1', ...list);
+        expect(refused).toMatchObject({ code: 1, out: '', err: [expect.stringContaining('--timeout <seconds>')] });
+      }
+      git(second, 'config', '--unset', 'remote.origin.uploadpack');
+      expect(await runs(second, 'fetch', '--timeout', '600')).toMatchObject({ code: 0, out: `${runId}: new here` });
+    }, 30_000);
+
+    it.each(['0', '-1', '1.5', '10s', '', '99999999'])('is refused with the time limit %j', async (value) => {
+      const refused = await runs(first, 'fetch', `--timeout=${value}`);
+      expect(refused).toMatchObject({ code: 1, out: '', err: [expect.stringContaining('--timeout')] });
+      const json = await runs(first, 'fetch', `--timeout=${value}`, '--json');
+      expect(JSON.parse(json.err[0])).toMatchObject({ status: 'error' });
     });
 
     it('fails with one sentence when the remote does not answer', async () => {

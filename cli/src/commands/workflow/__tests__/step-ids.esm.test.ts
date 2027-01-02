@@ -147,8 +147,6 @@ describe('an ID that is free text', () => {
     state.phases.build.steps = { compile, [FREE_TEXT]: check };
     fs.writeFileSync(statePath, JSON.stringify({ ...state, workflow_id: FREE_TEXT }));
 
-    // Such a run had no save, which would have the other step
-    execFileSync('git', ['update-ref', '-d', `refs/faber/runs/${state.run_id}`], { cwd: root });
     fs.writeFileSync(path.join(root, 'fixed'), '');
     await execute(planPath, '--resume', state.run_id);
 

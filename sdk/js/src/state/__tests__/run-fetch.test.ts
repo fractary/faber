@@ -272,6 +272,24 @@ describe('the refs of runs', () => {
     expect(await fetchRuns(here, [], { timeoutMs: 12_000 })).toEqual(all.map((each) => ({ run_id: each, status: 'new' })));
   }, 30_000);
 
+  it('have the limit together: all of them the half of it, and one that is asked for by itself all that is left', async () => {
+    for (const n of [1, 2]) save(there, id(n));
+    push(there, id(1), id(2));
+    const slow = (): void => {
+      fs.rmSync(path.join(dir, 'calls'), { force: true });
+      git(here, 'config', 'remote.origin.uploadpack', `echo x >> '${dir}/calls'; [ $(wc -l < '${dir}/calls') -gt 1 ] && sleep 3; git-upload-pack`);
+    };
+    slow();
+    const started = Date.now();
+    expect(await fetchRuns(here, [], { timeoutMs: 4_000 })).toEqual([1, 2].map((n) => ({ run_id: id(n), status: 'not_fetched', timed_out: true })));
+    expect(Date.now() - started).toBeLessThan(7_000);
+    slow();
+    expect(await fetchRuns(here, [id(1)], { timeoutMs: 8_000 })).toEqual([{ run_id: id(1), status: 'new' }]);
+    git(here, 'update-ref', '-d', `${PREFIX}${id(1)}`);
+    slow();
+    expect(await fetchRuns(here, [], { timeoutMs: 12_000 })).toEqual([1, 2].map((n) => ({ run_id: id(n), status: 'new' })));
+  }, 40_000);
+
   it('are not asked for any more once the remote has failed three times in a row', async () => {
     const all = [1, 2, 3, 4, 5, 6, 7, 8].map(id);
     for (const each of all) save(there, each);
@@ -305,10 +323,10 @@ describe('the refs of runs', () => {
     git(here, 'config', 'remote.origin.uploadpack',
       `echo $$ >> '${dir}/pids'; [ $(wc -l < '${dir}/pids') -ge ${call} ] && exec sleep 60; [ ${call} = 3 ] && [ $(wc -l < '${dir}/pids') = 2 ] && exit 1; git-upload-pack`);
     const started = Date.now();
-    const fetched = fetchRuns(here, [], { timeoutMs: 1_500 });
+    const fetched = fetchRuns(here, [], { timeoutMs: 4_000 });
     if (call === 1) expect(await thrown(fetched)).toMatchObject({ reason: 'remote_timeout' });
     // The remote did answer: each run says for itself that it is not here
-    else expect(await fetched).toEqual([1, 2].map((n) => ({ run_id: id(n), status: 'not_fetched' })));
+    else expect(await fetched).toEqual([1, 2].map((n) => ({ run_id: id(n), status: 'not_fetched', timed_out: true })));
     expect(Date.now() - started).toBeLessThan(15_000);
     expect(ref(here, id(1))).toBe('');
     const pid = Number(fs.readFileSync(path.join(dir, 'pids'), 'utf-8').trim().split('\n').at(-1));

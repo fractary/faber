@@ -707,15 +707,28 @@ describe('the saves of a run', () => {
       expect(inSave(tip(runState, remote) ?? '', `${suffixOf(runState)}/events.jsonl`)).toBe(fs.readFileSync(runState.eventsPath, 'utf-8'));
     });
 
-    /** The state as it was before the step that failed */
+    /** The state of an earlier save, from before the first step completed */
     const before = (runState: RunStateStore): void => {
-      const state = saved(runState);
-      for (const phase of Object.values<any>(state.phases)) {
-        for (const [id, step] of Object.entries<any>(phase.steps)) if (step.status === 'failed') phase.steps[id] = { status: 'pending' };
-      }
-      // Its clock says nothing
-      fs.writeFileSync(runState.statePath, JSON.stringify({ ...state, updated_at: '2999-01-01T00:00:00.000Z' }));
+      const name = path.basename(runState.statePath);
+      const all = git('rev-list', '--first-parent', refOf(runState)).split('\n').map((save) =>
+        spawnSync('git', ['show', `${save}:${name}`], { cwd: root, encoding: 'utf-8' }).stdout).filter(Boolean);
+      fs.writeFileSync(runState.statePath, all.find((state) => JSON.parse(state).steps_completed.length === 0) ?? '');
     };
+
+    it.each<[string, (state: any) => void]>([
+      ['completed the failed step and started the one before again', (state): void => {
+        const [first, failed] = Object.values<any>(state.phases).flatMap((phase) => Object.values<any>(phase.steps));
+        first.status = 'in_progress';
+        failed.status = 'completed';
+      }],
+      ['set a phase back', (state): void => { Object.values<any>(state.phases).filter((phase) => phase.enabled !== false)[0].status = 'in_progress'; }],
+    ])('do not keep a record from going on in which a session %s', async (_label, change) => {
+      const runState = await stopped('local');
+      const state = { ...saved(runState), updated_at: new Date().toISOString(), writer: { name: 'session', version: '1' } };
+      change(state);
+      fs.writeFileSync(runState.statePath, JSON.stringify(state));
+      expect(await run(resumed(runState))).toMatchObject({ run_status: 'completed' });
+    });
 
     it.each<[string, (runState: RunStateStore) => void]>([
       ['lost its last line', (runState): void => fs.writeFileSync(runState.eventsPath, fs.readFileSync(runState.eventsPath, 'utf-8').split('\n').slice(0, -2).join('\n'))],
