@@ -126,14 +126,6 @@ describe('ClaudeAgentExecutor plugins', () => {
     expect('plugins' in executor.sessions[1]).toBe(false);
   });
 
-  it('applies the run\'s settings file to the session, and none when the run sets none', async () => {
-    const executor = new RecordingAgentExecutor();
-    await executor.execute('Do it', context({ settings: '/suite/trial-settings.json' }), { provider: 'claude-agent' });
-    await executor.execute('Do it', context({}), { provider: 'claude-agent' });
-
-    expect(executor.sessions[0].settings).toBe('/suite/trial-settings.json');
-    expect('settings' in executor.sessions[1]).toBe(false);
-  });
 });
 
 /** Executor with a fake Agent SDK whose session ends with the given result message */

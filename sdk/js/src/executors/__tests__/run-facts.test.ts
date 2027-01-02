@@ -192,6 +192,7 @@ describe('the facts in the record of a run', () => {
   describe('of a step', () => {
     it('say what ran it and what it was given, the same in the event and in the state file', async () => {
       workflow.phases.build.steps[0].role = 'validator';
+      write(path.join(root, 'trial', 'settings.json'), '{"a":1}\n');
       const runState = newRun();
       await run(runState, { plugins: [pack], settings: path.join(root, 'trial', 'settings.json') });
 
@@ -209,7 +210,7 @@ describe('the facts in the record of a run', () => {
           context_files: [
             { path: 'CLAUDE.md', hash: sha256('Use tabs.\n') },
             { path: '.claude/settings.json', hash: sha256('{}\n') },
-            { path: 'trial/settings.json', hash: null },
+            { path: 'trial/settings.json', hash: sha256('{"a":1}\n') },
           ],
         },
       });
