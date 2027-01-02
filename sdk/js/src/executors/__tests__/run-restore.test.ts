@@ -547,7 +547,7 @@ describe('the record of a run from its last save', () => {
       const outcome = await restore(here, { replace: true });
       expect(outcome).toMatchObject({ restored: 'replaced' });
       expect(onDisk()).toEqual(inLast);
-      const replaced = [1, 2].filter((i) => before[i] !== null && before[i] !== inLast[i]);
+      const replaced = [1, 2].filter((i) => before[i] !== null);
       expect(fs.readdirSync(outcome.kept ?? '').sort()).toEqual(replaced.map((i) => path.basename(names()[i])).sort());
       for (const i of replaced) expect(fs.readFileSync(path.join(outcome.kept ?? '', path.basename(names()[i])), 'utf-8')).toBe(before[i]);
       expect(await execute()).toMatchObject({ run_status: 'completed' });

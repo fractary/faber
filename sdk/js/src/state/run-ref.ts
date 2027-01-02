@@ -23,6 +23,8 @@ export const RUN_SAVE_REMOTE = 'origin';
 export const PUSH_TIMEOUT_MS = 120_000;
 /** Longest that the question to the remote may take when a run starts */
 export const ASK_TIMEOUT_MS = 30_000;
+/** Most commits of a run's ref in which an earlier save is looked for */
+const MAX_SAVES = 10_000;
 /** Largest summary file that is saved */
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 
@@ -68,13 +70,19 @@ export function readSummaryFile(file: string): Buffer | undefined {
   }
 }
 
-/**
- * Where an event log stands to the one in a save. Line breaks are compared as `\n`, and one at
- * the end that only one of them has does not count: a checkout or an editor can change them.
- */
+/** Text as it is compared: with `\n` for every line break, and none at its end. A checkout or an editor can change them */
+export const plainText = (text: string): string => withoutLastBreak(text.replace(/\r\n/g, '\n'));
+
+/** Whether two files hold the same bytes, but for their line breaks */
+export function isSameContent(one: Buffer, other: Buffer): boolean {
+  // Every byte is one character, so that none that is no text is taken for another one
+  const plain = (content: Buffer): string => plainText(content.toString('latin1'));
+  return plain(one) === plain(other);
+}
+
+/** Where an event log stands to the one in a save, but for the line breaks */
 export function compareLogs(here: string, saved: string): LogOnDisk {
-  const plain = (log: string): string => withoutLastBreak(log.replace(/\r\n/g, '\n'));
-  const [ours, theirs] = [plain(here), plain(saved)];
+  const [ours, theirs] = [plainText(here), plainText(saved)];
   if (ours === theirs) return 'same';
   if (theirs === '' || ours.startsWith(`${theirs}\n`)) return 'longer';
   return theirs.startsWith(ours) ? 'behind' : 'differs';
@@ -204,6 +212,31 @@ export class RunRef {
       if (onlyPlain && entry !== undefined && (at !== name || !/^100(644|755) blob /.test(entry))) throw new NotSaved('ref_not_usable');
       return entry === undefined ? undefined : this.needBytes(['cat-file', 'blob', entry.split(' ')[2]], { maxBuffer: MAX_FILE_BYTES });
     };
+  }
+
+  /**
+   * Whether git holds this content of a file of the record: in a save, or in one of those before
+   * it. False too when git does not say.
+   */
+  async isInSave(save: string, name: string, content: Buffer): Promise<boolean> {
+    const listed = await this.run(['rev-list', '--first-parent', `--max-count=${MAX_SAVES}`, '--format=%ae %H', save], { maxBuffer: MAX_FILE_BYTES });
+    if (listed.code !== 0) return false;
+    // After the first save comes the work that it stands on, which is not asked for its files
+    const saves = listed.output.toString('utf-8').split('\n').filter((line) => line.startsWith(`${IDENTITY.email} `)).map((line) => line.split(' ')[1]);
+    const files = await this.run(['cat-file', '--batch-check=%(objecttype) %(objectname) %(objectsize)'],
+      { input: saves.map((each) => `${each}:${name}\n`).join(''), maxBuffer: MAX_FILE_BYTES });
+    if (files.code !== 0) return false;
+    const lines = content.toString('latin1').split('\n').length;
+    const seen = new Set<string>();
+    for (const line of files.output.toString('utf-8').split('\n')) {
+      const [type, id, size] = line.split(' ');
+      // One with another number of bytes than line breaks can make up for is another one
+      if (type !== 'blob' || seen.has(id) || Math.abs(Number(size) - content.length) > lines + 1) continue;
+      seen.add(id);
+      const file = await this.run(['cat-file', 'blob', id], { maxBuffer: MAX_FILE_BYTES });
+      if (file.code === 0 && isSameContent(file.output, content)) return true;
+    }
+    return false;
   }
 
   /**

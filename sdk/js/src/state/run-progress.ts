@@ -2,31 +2,25 @@
  * @fractary/faber - Run Progress
  *
  * How the record of a run in a working tree stands to the one in its last save. The event
- * logs say which of the two went on from the other. What was done is compared in the two
- * states: the attempts that ended, the steps and phases that completed, the approvals, and
- * the end of the run. No clock is read: a state says by itself when it was written, and
- * nobody else confirms it. The restore (run-restore.ts) and the start (run-save.ts) both
- * ask here, so that they never disagree.
+ * logs say which of the two went on from the other. Of the states, one thing is asked: whether
+ * the one here is from before a step that the save has as completed. What else differs can be
+ * the work of a session, which starts steps again and sets them back, so it decides nothing.
+ * The restore (run-restore.ts) and the start (run-save.ts) both ask here, so that they never
+ * disagree.
  */
 
-import { compareLogs } from './run-ref.js';
-
-/** Where a state stands to another: what it lacks of what the other has done, or has more */
-export type Progress = 'behind' | 'equal' | 'ahead' | 'differs';
+import { compareLogs, plainText } from './run-ref.js';
 
 /** What is to become of a record here, next to the last save */
 export type RecordStanding =
   /** It is the one in the save, or goes on from it */
   | 'goes_on'
-  /** It is older, and holds nothing that is lost when its state, its log or both are taken from the save */
-  | 'state_older'
-  | 'log_older'
-  | 'both_older'
-  /** Each of the two records has what the other lacks. Only a person can say which one counts */
-  | 'logs_differ'
-  | 'states_differ'
-  /** Its log lacks lines of the save, and its state has what the save lacks */
-  | 'log_lacks_lines';
+  /** Its log lacks lines of the save, or is not here */
+  | 'log_behind'
+  /** Its log is the one in the save, or longer, and its state is older and lacks completed steps */
+  | 'state_behind'
+  /** The two logs went on in different ways */
+  | 'logs_differ';
 
 /** A record as far as it is compared: the state as it was read, and the text of the log */
 export interface ComparedRecord {
@@ -35,51 +29,54 @@ export interface ComparedRecord {
 }
 
 export const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-const entries = (value: unknown): Array<[string, Record<string, unknown>]> =>
+const objects = (value: unknown): Array<[string, Record<string, unknown>]> =>
   Object.entries(isObject(value) ? value : {}).filter((entry): entry is [string, Record<string, unknown>] => isObject(entry[1]));
 
-/** How often each thing was done, by a state. A state that is none has done nothing */
-function done(state: unknown): Map<string, number> {
-  const counts = new Map<string, number>();
-  if (!isObject(state)) return counts;
-  for (const [phase, { status: phaseStatus, steps }] of entries(state.phases)) {
-    if (phaseStatus === 'completed') counts.set(`phase ${phase}`, 1);
-    for (const [id, { status, attempts, approved_at: approvedAt }] of entries(steps)) {
-      const started = typeof attempts === 'number' && Number.isSafeInteger(attempts) && attempts > 0 ? attempts : 0;
-      const hasEnded = status === 'completed' || status === 'failed';
-      counts.set(`attempts ${phase}:${id}`, status === 'in_progress' ? Math.max(0, started - 1) : Math.max(started, hasEnded ? 1 : 0));
-      if (status === 'completed') counts.set(`step ${phase}:${id}`, 1);
-      if (approvedAt !== undefined) counts.set(`approval ${phase}:${id}`, 1);
-    }
-  }
-  if (state.status === 'completed') counts.set('run', 1);
-  return counts;
-}
+/** The steps that a state has as completed, each as `phase:step`. A state that is none has none */
+const completedSteps = (state: unknown): Set<string> => new Set(objects(isObject(state) ? state.phases : undefined).flatMap(([phase, { steps }]) =>
+  objects(steps).filter(([, { status }]) => status === 'completed').map(([id]) => `${phase}:${id}`)));
 
-/** What the state here has done, next to the one in a save */
-export function compareProgress(here: unknown, saved: unknown): Progress {
-  const [ours, theirs] = [done(here), done(saved)];
-  const hasMore = (one: Map<string, number>, other: Map<string, number>): boolean =>
-    [...one].some(([what, times]) => times > (other.get(what) ?? 0));
-  const [isAhead, isBehind] = [hasMore(ours, theirs), hasMore(theirs, ours)];
-  if (isAhead) return isBehind ? 'differs' : 'ahead';
-  return isBehind ? 'behind' : 'equal';
+/**
+ * Whether a state is from before the one in a save: it is older by its own clock, and lacks a
+ * step that is completed there. Two machines can have different clocks, and a session can run a
+ * completed step again, so neither of the two says it alone.
+ */
+function isStateBehind(here: unknown, saved: unknown): boolean {
+  const time = (state: unknown): number => Date.parse(isObject(state) ? String(state.updated_at) : '');
+  if (!(time(here) < time(saved))) return false;
+  const ours = completedSteps(here);
+  return [...completedSteps(saved)].some((step) => !ours.has(step));
 }
 
 /** What is to become of the record here. The one place that decides it */
 export function compareRecords(here: ComparedRecord, saved: ComparedRecord): RecordStanding {
   const log = compareLogs(here.log, saved.log);
   if (log === 'differs') return 'logs_differ';
-  const progress = compareProgress(here.state, saved.state);
-  if (progress === 'differs') return 'states_differ';
-  if (log === 'behind') return ({ behind: 'both_older', equal: 'log_older', ahead: 'log_lacks_lines' } as const)[progress];
-  // What a runner leaves that was killed: a log with lines that no save has
-  return progress === 'behind' ? 'state_older' : 'goes_on';
+  if (log === 'behind') return 'log_behind';
+  return isStateBehind(here.state, saved.state) ? 'state_behind' : 'goes_on';
 }
 
-/** Whether nothing is lost when the older part of a record is taken from the save */
-export const isOlder = (standing: RecordStanding): standing is 'state_older' | 'log_older' | 'both_older' =>
-  standing === 'state_older' || standing === 'log_older' || standing === 'both_older';
+/** The events that end a step, in the lines of a log that the one in a save does not have */
+function endedOnlyHere(here: string, saved: string): Array<Record<string, unknown>> {
+  const known = new Set(plainText(saved).split('\n'));
+  return plainText(here).split('\n').filter((line) => !known.has(line)).map(parseJson).filter(isObject)
+    .filter(({ type }) => type === 'step_complete');
+}
+
+/** Whether the log here has a step that ended which the one in the save does not have */
+export const hasEndedSteps = (here: ComparedRecord, saved: ComparedRecord): boolean => endedOnlyHere(here.log, saved.log).length > 0;
+
+/**
+ * The steps that the record here has as completed, by its state or by its log, and the save
+ * lacks. They run again when the run goes on from that save. None do when it is complete.
+ */
+export function stepsRunAgain(here: ComparedRecord, saved: ComparedRecord): string[] {
+  if (isObject(saved.state) && saved.state.status === 'completed') return [];
+  const theirs = completedSteps(saved.state);
+  const inLog = endedOnlyHere(here.log, saved.log).filter(({ status }) => status === 'completed')
+    .map(({ phase, step }) => `${String(phase)}:${String(step)}`);
+  return [...new Set([...completedSteps(here.state), ...inLog])].filter((step) => !theirs.has(step));
+}
 
 /** The value in a JSON text, or undefined when it is none */
 export function parseJson(text: string | undefined): unknown {

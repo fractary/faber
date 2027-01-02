@@ -20,6 +20,8 @@ import { FACT_FORMS } from './run-facts.js';
 
 /** Most that is read of a listing: some hundred thousand runs */
 const MAX_LISTING_BYTES = 64 * 1024 * 1024;
+/** Part of the time that the listing of the remote's runs may take */
+const SHARE_OF_LISTING = 1 / 4;
 /** Part of the time that the download of all runs may take. The rest is for single ones */
 const SHARE_OF_ALL = 1 / 2;
 /** Part of the time that the download of one of them may take */
@@ -53,6 +55,8 @@ export type RunListStatus = 'same' | 'different' | 'not_here' | 'not_on_remote';
 export interface FetchedRun {
   run_id: string;
   status: RunFetchStatus;
+  /** With `not_fetched`: the time was too short for its download */
+  timed_out?: true;
 }
 
 export interface ListedRun {
@@ -61,7 +65,7 @@ export interface ListedRun {
 }
 
 export interface RunFetchOptions {
-  /** Longest that the listing may take, and then that all downloads together may, in milliseconds (default 30000 and 120000) */
+  /** Longest that all of it may take, in milliseconds: the question to the remote, and then the downloads (default 120000, and 30000 for a listing) */
   timeoutMs?: number;
 }
 
@@ -92,14 +96,14 @@ function runOf(ref: string | undefined): string | undefined {
 }
 
 /** The newest save of each run on the remote, without a download. @throws RunFetchError */
-async function listRemote(cwd: string, runIds: string[], options: RunFetchOptions): Promise<Map<string, string>> {
+async function listRemote(cwd: string, runIds: string[], timeoutMs: number): Promise<Map<string, string>> {
   const bad = runIds.find((runId) => !canNameRef(runId));
   if (bad !== undefined) throw new RunFetchError('run_id_form', `Invalid run ID: ${bad} (expected {plan_id}-run-{timestamp})`);
   if (await git(cwd, ['rev-parse', '--git-dir']) === null) throw problem('no_repository');
   // Without the remote, git would take the name for a folder
   if (await git(cwd, ['remote', 'get-url', RUN_SAVE_REMOTE]) === null) throw problem('no_remote');
   const listing = await runGit(cwd, ['ls-remote', '--refs', '--', RUN_SAVE_REMOTE, `${RUN_REF_PREFIX}*`],
-    { timeoutMs: options.timeoutMs ?? ASK_TIMEOUT_MS, maxBuffer: MAX_LISTING_BYTES });
+    { timeoutMs, maxBuffer: MAX_LISTING_BYTES });
   if (listing.code !== 0) throw problem(listing.timedOut ? 'remote_timeout' : 'remote_failed');
   const there = new Map<string, string>();
   for (const line of listing.output.toString('utf-8').split('\n')) {
@@ -149,7 +153,7 @@ function chosen(there: Map<string, string>, runIds: string[]): string[] {
  * @throws RunFetchError when the remote's runs are not known
  */
 export async function listRemoteRuns(workingDirectory: string, runIds: string[] = [], options: RunFetchOptions = {}): Promise<ListedRun[]> {
-  const there = await listRemote(workingDirectory, runIds, options);
+  const there = await listRemote(workingDirectory, runIds, options.timeoutMs ?? ASK_TIMEOUT_MS);
   const here = await listHere(workingDirectory);
   const refOf = refsIn(workingDirectory);
   const runs: ListedRun[] = [];
@@ -211,16 +215,17 @@ async function moveRef(ref: RunRef, there: string): Promise<RunFetchStatus> {
   return 'kept';
 }
 
-/** Download the saves of runs, with the work they stand on. No ref is written. @returns Whether all of them are here */
-async function download(cwd: string, refs: RunRef[], timeoutMs: number): Promise<boolean> {
-  if (timeoutMs <= 0) return false;
+/** Download the saves of runs, with the work they stand on. No ref is written. @returns Whether all of them are here, and if not, whether the time was too short */
+async function download(cwd: string, refs: RunRef[], timeoutMs: number): Promise<'here' | 'failed' | 'timed_out'> {
+  if (timeoutMs <= 0) return 'timed_out';
   // No place to write to, neither here nor in the project's settings, and every file of the saves,
   // also in a clone that leaves files out. What is downloaded stays when nothing names it yet
-  const { code } = await runGit(cwd, [
+  const { code, timedOut } = await runGit(cwd, [
     '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', `remote.${RUN_SAVE_REMOTE}.followRemoteHEAD=never`,
     'fetch', '--quiet', '--no-tags', '--no-prune', '--no-write-fetch-head', '--recurse-submodules=no', '--no-filter', '--refmap=', '--stdin', RUN_SAVE_REMOTE,
   ], { input: refs.map((ref) => `${ref.name}\n`).join(''), timeoutMs });
-  return code === 0;
+  if (code === 0) return 'here';
+  return timedOut ? 'timed_out' : 'failed';
 }
 
 /**
@@ -231,9 +236,12 @@ async function download(cwd: string, refs: RunRef[], timeoutMs: number): Promise
  * @throws RunFetchError when the remote's runs are not known. No ref is changed then
  */
 export async function fetchRuns(workingDirectory: string, runIds: string[] = [], options: RunFetchOptions = {}): Promise<FetchedRun[]> {
-  const there = await listRemote(workingDirectory, runIds, options);
+  const limit = options.timeoutMs ?? PUSH_TIMEOUT_MS;
+  const deadline = Date.now() + limit;
+  const there = await listRemote(workingDirectory, runIds, limit * SHARE_OF_LISTING);
   const here = await listHere(workingDirectory);
   const statuses = new Map<string, RunFetchStatus>();
+  const timedOut = new Set<string>();
   const wanted: Array<{ ref: RunRef; save: string }> = [];
   const refOf = refsIn(workingDirectory);
   for (const runId of chosen(there, runIds)) {
@@ -255,16 +263,17 @@ export async function fetchRuns(workingDirectory: string, runIds: string[] = [],
     // Its place among the others
     if (!statuses.has(runId)) statuses.set(runId, 'not_written');
   }
-  const limit = options.timeoutMs ?? PUSH_TIMEOUT_MS;
-  const deadline = Date.now() + limit;
   const isOne = wanted.length === 1;
-  const isHere = wanted.length > 0 && await download(workingDirectory, wanted.map(({ ref }) => ref), isOne ? limit : limit * SHARE_OF_ALL);
+  const left = (most: number): number => Math.min(most, deadline - Date.now());
+  /** How the last download ended. A run that is not tried any more shares the fate of the one before it */
+  let last = wanted.length === 0 ? undefined : await download(workingDirectory, wanted.map(({ ref }) => ref), left(isOne ? limit : limit * SHARE_OF_ALL));
+  const isHere = last === 'here';
   let failures = isOne ? MAX_FAILURES : 0;
   for (const { ref, save } of wanted) {
-    const isFetched = isHere
-      || (failures < MAX_FAILURES && await download(workingDirectory, [ref], Math.min(limit * SHARE_OF_ONE, deadline - Date.now())));
-    failures = isFetched ? 0 : failures + 1;
-    statuses.set(ref.runId, isFetched ? await moveRef(ref, save) : 'not_fetched');
+    if (!isHere && failures < MAX_FAILURES) last = await download(workingDirectory, [ref], left(limit * SHARE_OF_ONE));
+    failures = last === 'here' ? 0 : failures + 1;
+    if (last === 'timed_out') timedOut.add(ref.runId);
+    statuses.set(ref.runId, last === 'here' ? await moveRef(ref, save) : 'not_fetched');
   }
-  return [...statuses].map(([runId, status]) => ({ run_id: runId, status }));
+  return [...statuses].map(([runId, status]) => ({ run_id: runId, status, ...(timedOut.has(runId) && { timed_out: true as const }) }));
 }

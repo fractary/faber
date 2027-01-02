@@ -562,15 +562,15 @@ describe('a run on another machine', () => {
     fs.writeFileSync(path.join(dir, 'fixed'), '');
     const before = snapshot(first);
     const refused = await execute(first, '--resume', runId);
-    expect(refused).toMatchObject({ code: 1, out: '', err: [expect.stringContaining('build:three')] });
+    expect(refused).toMatchObject({ code: 1, err: [expect.stringContaining('build:three')] });
     expect(refused.err[0]).toContain(`--resume ${runId} --restore`);
     const dry = await execute(first, '--resume', runId, '--restore', '--dry-run');
-    expect(dry).toMatchObject({ code: 0, out: expect.stringMatching(/build:three.*run again/) });
+    expect(dry).toMatchObject({ code: 0, out: expect.stringMatching(/build:three.*runs? again/) });
     expect(snapshot(first)).toEqual(before);
     expect(fs.existsSync(path.join(dir, 'ran'))).toBe(false);
     const { code, out } = await execute(first, '--resume', runId, '--restore');
     expect(code).toBe(0);
-    expect(out).toMatch(/build:three.*run again/);
+    expect(out).toMatch(/build:three.*runs? again/);
     expect(out.indexOf('build:three')).toBeLessThan(out.indexOf('Phase build'));
     expect(ran()).toEqual(['three', 'four']);
     expect(fs.readdirSync(path.join(folder(first), suffix, 'detail', 'replaced', '1')).sort()).toEqual(['events.jsonl', `state-${suffix}.json`]);
@@ -860,7 +860,7 @@ describe('a run on another machine', () => {
       for (const part of [`${runId}: not fetched`, '--timeout <seconds>', '3 seconds', 'whole']) expect(plain.out).toContain(part);
       fs.rmSync(path.join(dir, 'calls'));
       expect(JSON.parse((await runs(second, 'fetch', '--timeout', '3', '--json')).out)).toEqual({ runs: [{ run_id: runId, status: 'not_fetched', timed_out: true }] });
-      git(second, 'config', 'remote.origin.uploadpack', 'exec sleep 60');
+      git(second, 'config', 'remote.origin.uploadpack', 'exec sleep 60; git-upload-pack');
       for (const list of [[], ['--list']]) {
         const refused = await runs(second, 'fetch', '--timeout', '1', ...list);
         expect(refused).toMatchObject({ code: 1, out: '', err: [expect.stringContaining('--timeout <seconds>')] });

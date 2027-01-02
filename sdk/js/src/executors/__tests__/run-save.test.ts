@@ -707,12 +707,13 @@ describe('the saves of a run', () => {
       expect(inSave(tip(runState, remote) ?? '', `${suffixOf(runState)}/events.jsonl`)).toBe(fs.readFileSync(runState.eventsPath, 'utf-8'));
     });
 
-    /** The state of an earlier save, from before the first step completed */
+    /** The state as it was before the first step completed */
     const before = (runState: RunStateStore): void => {
-      const name = path.basename(runState.statePath);
-      const all = git('rev-list', '--first-parent', refOf(runState)).split('\n').map((save) =>
-        spawnSync('git', ['show', `${save}:${name}`], { cwd: root, encoding: 'utf-8' }).stdout).filter(Boolean);
-      fs.writeFileSync(runState.statePath, all.find((state) => JSON.parse(state).steps_completed.length === 0) ?? '');
+      const state = saved(runState);
+      for (const phase of Object.values<any>(state.phases)) {
+        for (const id of Object.keys(phase.steps)) phase.steps[id] = { status: 'pending' };
+      }
+      fs.writeFileSync(runState.statePath, JSON.stringify({ ...state, steps_completed: [], updated_at: '2020-01-01T00:00:00.000Z' }));
     };
 
     it.each<[string, (state: any) => void]>([
@@ -757,6 +758,9 @@ describe('the saves of a run', () => {
       fs.appendFileSync(runState.eventsPath, '{"event_id":99}\n');
       const log = fs.readFileSync(runState.eventsPath, 'utf-8');
       await refused(resumed(runState), 'copy_behind');
+      // Git holds the older one, so nothing is lost
+      git('add', '-f', runState.statePath);
+      git('-c', 'user.name=x', '-c', 'user.email=x@acme.invalid', 'commit', '-q', '-m', 'an old state');
       await restoreRun({ runId: runState.runId, planDir, workingDirectory: root, mode: 'local' });
       expect(files(runState)).toEqual([state, log]);
       expect(await run(resumed(runState))).toMatchObject({ run_status: 'completed' });

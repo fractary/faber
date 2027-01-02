@@ -1082,7 +1082,7 @@ export function createWorkflowExecuteCommand(): Command {
  * Where the plan of a run is: at the path that was given, or, for a run that is resumed
  * without one, in the plan's folder under the project's runs folder. A path that was given
  * is where the person wants the run, so no other one takes its place. Nothing need be there
- * when it is the run's own place in a checkout of this repository.
+ * when it is the place for the run in a project's runs folder, inside a work tree of this repository.
  * @throws Error when it is a folder, and when a run is resumed with any other path where
  *   neither a plan nor its record is
  */
@@ -1169,7 +1169,7 @@ function assertResumable(state: RunState, approve: string | undefined, { mayBeCo
 }
 
 /** What a restore did, for a person to read */
-function restoreText({ restored, unsaved, kept }: RunRestoreOutcome, planDir: string, dryRun = false): string[] {
+function restoreText({ restored, unsaved, kept, again }: RunRestoreOutcome, planDir: string, dryRun = false): string[] {
   if (!restored) return [];
   // It names the folder, so that a person sees where the run is now
   const lines = dryRun
@@ -1177,7 +1177,6 @@ function restoreText({ restored, unsaved, kept }: RunRestoreOutcome, planDir: st
       missing: `Record: not here. It would be restored from its last save into ${planDir}`,
       behind: `Record: older than its last save. It would be restored from there into ${planDir}`,
       state: `Record: its state is older than its last save. It would be restored from there into ${planDir}, and its event log would stay`,
-      log: `Record: its event log lacks lines of its last save. It would be restored from there into ${planDir}, and its state would stay`,
       replaced: `Record: the one in ${planDir} would be replaced with its last save, and kept in the run's detail folder`,
       plan: `Record: its plan is not here. It would be restored from its last save into ${planDir}`,
     }[restored]]
@@ -1185,10 +1184,13 @@ function restoreText({ restored, unsaved, kept }: RunRestoreOutcome, planDir: st
       missing: `Record: restored from its last save into ${planDir}. It was not here`,
       behind: `Record: restored from its last save into ${planDir}. The one here was older`,
       state: `Record: its state is restored from its last save into ${planDir}. The one here was older. Its event log is as it was`,
-      log: `Record: its event log is restored from its last save into ${planDir}. The one here lacked lines of it. Its state is as it was`,
       replaced: `Record: restored from its last save into ${planDir}. The one here is kept in ${path.relative(process.cwd(), kept ?? '')}`,
       plan: `Record: its plan was not here, and is restored from its last save into ${planDir}`,
     }[restored]];
+  if (again) {
+    const isOne = again.length === 1;
+    lines.push(`Steps: ${again.join(', ')} ${isOne ? 'is' : 'are'} completed in the record ${dryRun ? 'here' : 'that was here'} and not in that save, so ${isOne ? 'it' : 'they'} ${dryRun ? 'would run again' : `${isOne ? 'runs' : 'run'} again`}`);
+  }
   if (unsaved > 0) {
     const [paths, were, are] = unsaved === 1 ? ['path', 'was', 'is'] : ['paths', 'were', 'are'];
     lines.push(`Work: ${unsaved} changed ${paths} of the working tree it ran in ${were} in no commit at that save, and ${are} ${restored === 'missing' ? 'not here' : 'not in it'}`);

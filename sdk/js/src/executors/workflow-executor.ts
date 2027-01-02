@@ -343,8 +343,9 @@ export class WorkflowExecutor {
     options: WorkflowExecuteOptions,
   ): Promise<WorkflowExecuteResult> {
     const { runState, save: mode } = options;
-    if (runState?.state.error_code === 'other_runner') {
-      throw copyRefused(runState.runId, options.planPath ?? path.join(path.dirname(runState.statePath), 'plan.json'));
+    // With a saver, its claim refuses such a copy, and names what the last save lacks
+    if (!mode && runState?.state.error_code === 'other_runner') {
+      throw copyRefused(runState.runId, options.planPath ?? path.join(path.dirname(runState.statePath), 'plan.json'), []);
     }
     const saver = runState && mode && new RunSaver(runState, {
       mode,
