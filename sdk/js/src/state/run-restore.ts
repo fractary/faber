@@ -6,29 +6,33 @@
  *
  *   plan.json, state-{run_suffix}.json, {run_suffix}/events.jsonl    bytes as in the save
  *
- * It does so when the record or its plan is not here, and when the one here is older than
- * that save and holds nothing that the save lacks. Any other record here is replaced only
- * when the caller asks for it, and only once it is kept in the run's local detail. Nothing
- * is fetched, and no branch, ref or other file is touched. All that can refuse a restore
+ * It does so when the record or its plan is not here, and when the state or the log here is
+ * older than the one in that save and holds nothing that the save lacks (run-progress.ts
+ * decides that). A record that went another way is replaced only when the caller asks for it,
+ * and only once it is kept in the run's local detail. One that goes on from the save is never
+ * replaced, nor one that is complete by a save that is not. Nothing is fetched, and no branch, ref or other file is touched. All that can refuse a restore
  * is looked at before the first file is written: the save itself too. `RunSaver.claim` comes after it, as for any resume.
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
 import type { RunSaveMode } from '../defaults.js';
-import { parseRunId } from '../paths.js';
+import { findProjectRoot } from '../config.js';
+import { getPlanPath, getPlanRoot, parseRunId } from '../paths.js';
+import { findPlanFault } from './plan-check.js';
 import { RunAlive } from './run-alive.js';
 import { RunDetail, statusOf } from './run-detail.js';
 import { RUN_PHASES } from './run-events.js';
 import { FACT_FORMS } from './run-facts.js';
 import { git, runGit } from './run-git.js';
-import { ASK_TIMEOUT_MS, NotSaved, RunRef, compareLogs, readEventLog, readSummaryFile, updatedAt } from './run-ref.js';
+import { compareRecords, isObject, isOlder, parseJson } from './run-progress.js';
+import { ASK_TIMEOUT_MS, NotSaved, RunRef, compareLogs, readEventLog, readSummaryFile } from './run-ref.js';
 import {
-  RunNotStartedError, copyRefused, deleteRefHint, fetchCommand, otherRunnerAlive, remoteAhead, restoreCommand, resumeCommand, unlikeLastSave,
+  RunNotStartedError, copyRefused, deleteRefHint, fetchCommand, otherRunnerAlive, remoteAhead, restoreCommand, resumeThere, unlikeLastSave,
 } from './run-save.js';
 import type { RunNotStartedReason } from './run-save.js';
 import { RunStateStore } from './run-state.js';
-import type { RunState, RunStatus } from './run-state.js';
+import type { RunState, RunStatus, RunStepStatus } from './run-state.js';
 
 export interface RunRestoreOptions {
   runId: string;
@@ -40,9 +44,9 @@ export interface RunRestoreOptions {
   workingDirectory: string;
   /** How the run will be saved. But for `local`, the remote is asked whether it has a newer save */
   mode: RunSaveMode;
-  /** Replace a record here that differs from the save, or that was refused */
+  /** Replace a record here that went another way than the save, that was refused, or that cannot be read. One that goes on from the save stays */
   replace?: boolean;
-  /** Nobody named the plan's folder: a record that is not here is not written when another worktree of the repository has it */
+  /** Nobody named the plan's folder: nothing is written here when another worktree of the repository has the run's record */
   checkWorktrees?: boolean;
   /** Write nothing, and say what would be done. The plan of the save is in the outcome */
   dryRun?: boolean;
@@ -53,9 +57,10 @@ export interface RunRestoreOptions {
 export interface RunRestoreOutcome {
   /**
    * Why the record was restored: it was not here, it was older, or its replacement was asked for.
-   * With `plan`, only the plan was not here, and only it was written. Undefined when nothing was
+   * With `state`, `log` and `plan`, only that one was older or not here, and only it was written.
+   * Undefined when nothing was
    */
-  restored?: 'missing' | 'behind' | 'replaced' | 'plan';
+  restored?: 'missing' | 'behind' | 'state' | 'log' | 'replaced' | 'plan';
   /** Number of changed paths that were in no commit at the save, and are in no save. 0 when git did not say */
   unsaved: number;
   /** With `replaced`, and not with `dryRun`: the folder that has what was replaced */
@@ -82,6 +87,8 @@ interface Restore {
   why: NonNullable<RunRestoreOutcome['restored']>;
   /** The one the run is to go on from */
   state: RunState;
+  /** The one in the save */
+  saved: RunState;
   /**
    * What is written, in this order, so that the next resume can tell a restore that was cut off.
    * A missing or older record gets its state last: until then it is still missing or older. One
@@ -97,37 +104,32 @@ interface Restore {
 const plain = (content: Buffer): string => content.toString('utf-8').replace(/\r\n/g, '\n').replace(/\n$/, '');
 
 const STATUSES: ReadonlySet<unknown> = new Set<RunStatus>(['in_progress', 'paused', 'awaiting_approval', 'completed', 'failed']);
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const STEP_STATUSES: ReadonlySet<unknown> = new Set<RunStepStatus>(['pending', 'in_progress', 'completed', 'failed', 'skipped']);
 
 /** The object in a JSON file, or null when it holds none */
 function parseObject(content: Buffer | undefined): Record<string, unknown> | null {
-  try {
-    const value: unknown = JSON.parse(content?.toString('utf-8') ?? '');
-    return isObject(value) ? value : null;
-  } catch {
-    return null;
-  }
+  const value = parseJson(content?.toString('utf-8'));
+  return isObject(value) ? value : null;
 }
 
-/** The state in a save, or null when it is not one of the run that a runner can go on from */
-function parseState(content: Buffer | undefined, runId: string): RunState | null {
+/**
+ * The state in a save, or null when it is not one of the run that a runner can go on from. A
+ * step whose status is no known word, and one of a phase that is not there, would run again.
+ */
+function parseState(content: Buffer | undefined, runId: string, plan: SavedPlan | null): RunState | null {
   const state = parseObject(content);
+  const runs = Object.entries(plan?.workflow.phases ?? {}).filter(([name, phase]) => phase.enabled && RUN_PHASES.includes(name));
   return state !== null && state.run_id === runId && state.plan_id === parseRunId(runId)?.planId && STATUSES.has(state.status)
     && Array.isArray(state.steps_completed) && isObject(state.phases)
-    && Object.values(state.phases).every((phase) => isObject(phase) && isObject(phase.steps) && Object.values(phase.steps).every(isObject))
+    && Object.values(state.phases).every((phase) => isObject(phase) && isObject(phase.steps) && Object.values(phase.steps).every((step) => isObject(step) && STEP_STATUSES.has(step.status)))
+    && runs.every(([name]) => Object.hasOwn(state.phases as object, name))
     ? state as unknown as RunState : null;
 }
 
 /** The plan in a save, or null when it is not the run's, or cannot be run */
 function parsePlan(content: Buffer, planId: string | undefined): SavedPlan | null {
   const plan = parseObject(content);
-  const phases = isObject(plan?.workflow) ? plan.workflow.phases : undefined;
-  if (plan === null || !isObject(phases) || (plan.id || planId) !== planId) return null;
-  const canRun = RUN_PHASES.every((name) => {
-    const phase = phases[name];
-    return isObject(phase) && (!phase.enabled || (Array.isArray(phase.steps) && phase.steps.every(isObject)));
-  });
-  return canRun ? plan as unknown as SavedPlan : null;
+  return plan !== null && (plan.id || planId) === planId && findPlanFault(plan.workflow) === undefined ? plan as unknown as SavedPlan : null;
 }
 
 /** Folder in the run's own where the files are made before they get their place */
@@ -173,16 +175,16 @@ class RunRestorer {
     const { why, state, plan } = restore;
     this.options.check?.(state, plan && (parsePlan(plan, parseRunId(this.options.runId)?.planId) ?? undefined));
     const planFile = this.planToWrite(plan);
-    if (this.options.checkWorktrees && why !== 'plan' && this.readHere(this.stateName) === undefined) await this.checkElsewhere();
+    if (this.options.checkWorktrees) await this.checkElsewhere();
     // With its plan alone missing, the record here goes on from where it is
-    if (why !== 'plan') await this.checkWork(state);
-    const unsaved = why === 'plan' ? 0 : state.work?.unsaved;
+    if (why !== 'plan') await this.checkWork(restore.saved);
+    const unsaved = why === 'plan' || why === 'log' ? 0 : state.work?.unsaved;
     const outcome: RunRestoreOutcome = { restored: why, unsaved: typeof unsaved === 'number' ? unsaved : 0 };
     if (this.options.dryRun) return { ...outcome, plan: plan?.toString('utf-8') };
     if (this.options.mode !== 'local') {
       const answer = await this.repo.ask(restore.tip, Date.now() + ASK_TIMEOUT_MS);
       // A remote that does not say is for the start to report
-      if (answer === 'ahead') throw remoteAhead(this.options.runId, 'not_among');
+      if (answer === 'ahead') throw remoteAhead(this.options.runId, 'not_among', this.options.workingDirectory);
     }
     const kept = this.write([...planFile, ...restore.files], why === 'replaced');
     return { ...outcome, ...(kept !== undefined && { kept }) };
@@ -191,10 +193,12 @@ class RunRestorer {
   /**
    * Whether the record here is to be restored, and from what.
    * @returns Undefined when it stays as it is: it goes on from the save, or the start refuses it
-   * @throws RunNotStartedError when there is nothing to go on from
+   * @throws RunNotStartedError when there is nothing to go on from, and when the start would not
+   *   get to refuse it, or the save may not replace it
    */
   private async decide(): Promise<Restore | undefined> {
-    const { runId, planDir, replace = false } = this.options;
+    const { runId, planDir, workingDirectory, replace = false } = this.options;
+    const fetch = fetchCommand(runId, workingDirectory);
     const stateHere = this.readHere(this.stateName);
     const hasPlan = this.readHere(this.planPath) !== undefined;
     if (!replace && this.isNoState(stateHere)) {
@@ -205,7 +209,7 @@ class RunRestorer {
       if (stateHere !== undefined && hasPlan && !replace) return undefined;
       throw this.refusal(reason, why);
     };
-    const nothingHere = `${stateHere === undefined ? 'neither its record nor its ref is here' : !hasPlan ? `neither its plan nor its ref, ${this.repo.name}, is here` : `its ref, ${this.repo.name}, is not here`}. Get the ref with ${fetchCommand(runId)}, and resume the run`;
+    const nothingHere = `${stateHere === undefined ? 'neither its record nor its ref is here' : !hasPlan ? `neither its plan nor its ref, ${this.repo.name}, is here` : `its ref, ${this.repo.name}, is not here`}. Get the ref with ${fetch}, and resume the run`;
     let tip: string | null;
     let saved: { state?: Buffer; log?: Buffer; plan?: Buffer };
     try {
@@ -220,11 +224,13 @@ class RunRestorer {
       if (error.reason === 'run_id_form') return without('no_record', 'the ID of its plan is not in FABER\'s form, so there is no ref to take its record from');
       if (error.reason === 'ref_not_usable' && !error.refIsBroken) return without('save_not_usable', `its last save, ${this.repo.name}, has something else than a file in the place of one of the record's`);
       if (!error.refIsBroken) return without('save_not_usable', `git did not read its last save, ${this.repo.name}`);
-      return without('save_not_usable', `its ref here, ${this.repo.name}, cannot be used. Delete it, with ${deleteRefHint(this.repo.name)}, get it with ${fetchCommand(runId)}, and resume the run`);
+      return without('save_not_usable', `its ref here, ${this.repo.name}, cannot be used. Delete it, with ${deleteRefHint(this.repo.name, workingDirectory)}, get it with ${fetch}, and resume the run`);
     }
 
     // A copy that another runner overtook is not older: it went on by itself
-    if (!replace && parseObject(stateHere)?.error_code === 'other_runner') {
+    const ours = parseObject(stateHere);
+    const isOvertaken = ours?.error_code === 'other_runner';
+    if (!replace && isOvertaken) {
       if (hasPlan) return undefined;
       throw copyRefused(runId, this.planPath);
     }
@@ -237,36 +243,50 @@ class RunRestorer {
       if (stateHere !== undefined && hasPlan && !replace) return undefined;
       logHere = '';
     }
+    const [logName, stateName] = [this.logName, this.stateName];
+    const theirs = parseObject(savedState);
     const log = compareLogs(logHere, savedLog.toString('utf-8'));
-    let why: Restore['why'] = replace && (log === 'differs' || log === 'longer') ? 'replaced' : 'missing';
-    if (stateHere !== undefined) {
-      const [now, then] = [stateHere, savedState].map((state) => Date.parse(updatedAt(state?.toString('utf-8'))));
-      // With a state that is newer, something could be lost. A log with more lines is not behind, whatever a clock says
-      const isBehind = log === 'behind' ? now <= then : log === 'same' && now < then;
-      if (!replace && !isBehind) {
+    /** What is written. The state last, but for a record that is replaced */
+    let what: { why: Restore['why']; names: string[] };
+    if (stateHere === undefined || this.isNoState(stateHere) || isOvertaken) {
+      // Nothing is known of what was done here but the log. One that goes on from the save can stay beside its state
+      if (log === 'differs' && !replace) throw unlikeLastSave(runId, 'logs_differ', this.planPath);
+      const isReplaced = stateHere !== undefined || log === 'differs';
+      const keepsLog = log === 'longer' && !isOvertaken;
+      what = { why: isReplaced ? 'replaced' : 'missing', names: keepsLog ? [stateName] : isReplaced ? [stateName, logName] : [logName, stateName] };
+    } else {
+      const standing = compareRecords({ state: ours, log: logHere }, { state: theirs, log: savedLog.toString('utf-8') });
+      if (standing === 'goes_on') {
         if (hasPlan) return undefined;
-        // The start would refuse it. Without its plan it does not get there
-        if (log === 'behind' || log === 'differs') throw unlikeLastSave(runId, log, this.planPath);
-        why = 'plan';
+        what = { why: 'plan', names: [] };
+      } else if (isOlder(standing)) {
+        what = {
+          both_older: { why: 'behind' as const, names: [logName, stateName] },
+          state_older: { why: 'state' as const, names: [stateName] },
+          log_older: { why: 'log' as const, names: [logName] },
+        }[standing];
+      } else if (ours?.status === 'completed' && theirs?.status !== 'completed') {
+        throw this.refusal('record_complete', `its record here is complete, and its last save, ${this.repo.name}, is not, and the two went on in different ways. No save that is not complete takes the place of a complete record. To go on from that save all the same, move the record here away`);
+      } else if (replace) {
+        what = { why: 'replaced', names: [stateName, logName] };
       } else {
-        why = replace ? 'replaced' : 'behind';
+        // The start would refuse it. Without its plan, or when it is complete, it does not get there
+        if (hasPlan && ours?.status !== 'completed') return undefined;
+        throw unlikeLastSave(runId, standing, this.planPath);
       }
-    } else if (log === 'differs' && !replace) {
-      throw unlikeLastSave(runId, 'differs', this.planPath);
     }
 
-    const state = parseState(savedState, runId);
-    if (!state || !savedState) throw this.refusal('save_not_usable', `its last save, ${this.repo.name}, holds no state of this run that it can go on from`);
-    if (plan && !parsePlan(plan, parseRunId(runId)?.planId)) throw this.refusal('save_not_usable', `its last save, ${this.repo.name}, holds no plan of this run that can be run`);
-    const stateFile = { name: this.stateName, content: savedState };
-    // A longer log goes on from the one in the save, so it can stay beside the state from there
-    const logFile = saved.log && (replace || log !== 'longer') ? [{ name: this.logName, content: saved.log }] : [];
-    if (why === 'replaced' && [stateFile, ...logFile].every(({ name, content }) => this.readHere(name)?.equals(content))) {
-      if (hasPlan) return undefined;
-      why = 'plan';
-    }
-    const files = { plan: [], replaced: [stateFile, ...logFile], behind: [...logFile, stateFile], missing: [...logFile, stateFile] }[why];
-    return { why, state: why === 'plan' ? parseObject(stateHere) as unknown as RunState : state, files, plan, tip };
+    const planId = parseRunId(runId)?.planId;
+    const savedPlan = plan ? parsePlan(plan, planId) : null;
+    if (plan && !savedPlan) throw this.refusal('save_not_usable', `its last save, ${this.repo.name}, holds no plan of this run that can be run`);
+    const state = parseState(savedState, runId, savedPlan ?? parsePlan(this.readHere(this.planPath) ?? Buffer.alloc(0), planId));
+    if (!state) throw this.refusal('save_not_usable', `its last save, ${this.repo.name}, holds no state of this run that it can go on from`);
+    const contents = { [stateName]: savedState, [logName]: saved.log };
+    const files = what.names.flatMap((name) => {
+      const content = contents[name];
+      return content ? [{ name, content }] : [];
+    });
+    return { why: what.why, state: what.why === 'plan' || what.why === 'log' ? ours as unknown as RunState : state, saved: state, files, plan, tip };
   }
 
   /** Whether a state file is here that is a plain one and holds no state. What else can be in its place is for the loader */
@@ -283,11 +303,20 @@ class RunRestorer {
     if (!top || listing === null) throw this.refusal('record_elsewhere', 'git did not say whether another worktree of this repository has its record');
     const here = fs.realpathSync(top);
     const folder = path.join(path.relative(here, fs.realpathSync(workingDirectory)), path.relative(workingDirectory, planDir));
+    const hasOne = this.readHere(this.stateName) !== undefined;
     for (const line of listing.split('\n')) {
       const root = line.startsWith('worktree ') ? line.slice('worktree '.length) : '';
       const planPath = path.join(root, folder, 'plan.json');
-      if (!root || !statusOf(path.join(path.dirname(planPath), this.stateName)) || fs.realpathSync(root) === here) continue;
-      throw this.refusal('record_elsewhere', `its record is in another worktree of this repository, ${root}, and not here. Resume it there, with \`${resumeCommand(runId, planPath)}\``);
+      try {
+        if (!root || !statusOf(path.join(path.dirname(planPath), this.stateName)) || fs.realpathSync(root) === here) continue;
+      } catch {
+        // Nobody here can resume a run in a worktree that cannot be read
+        continue;
+      }
+      const [there, inThis] = [planPath, this.planPath].map((file) => resumeThere(runId, file, this.options.replace));
+      throw this.refusal('record_elsewhere', hasOne
+        ? `another worktree of this repository, ${root}, has a record of it too, and which one counts is not known. Resume it where it ran last: there with ${there}, or here with ${inThis}`
+        : `its record is in another worktree of this repository, ${root}, and not here. Resume it there, with ${there}. To have the run here instead, give the path here: ${inThis}`);
     }
   }
 
@@ -330,7 +359,7 @@ class RunRestorer {
     const isHere = await this.repo.run(['cat-file', '-e', `${commit}^{commit}`]);
     if (isHere.code === null) throw this.refusal('work_not_here', `git did not say whether commit ${commit}, which its work stands on, is here`);
     if (isHere.code !== 0) {
-      throw this.refusal('work_not_here', `commit ${commit}, which its work stands on, is not in this repository. Get it with ${fetchCommand(this.options.runId)}, and resume the run`);
+      throw this.refusal('work_not_here', `commit ${commit}, which its work stands on, is not in this repository. Get it with ${fetchCommand(this.options.runId, this.options.workingDirectory)}, and resume the run`);
     }
     const isInHead = await runGit(this.options.workingDirectory, ['merge-base', '--is-ancestor', commit, 'HEAD']);
     if (isInHead.code === null) throw this.refusal('work_not_here', `git did not say whether the checkout here contains commit ${commit}, which its work stands on`);
@@ -409,6 +438,22 @@ class RunRestorer {
       throw this.refusal('not_written', why);
     }
   }
+}
+
+/**
+ * Whether a path is the place of a run in a checkout: the one that the run's ID leads to there.
+ * Only a work tree of the repository that `directory` is in counts. Nothing need be at the path.
+ */
+export async function isRunPlace(planPath: string, runId: string, directory: string): Promise<boolean> {
+  const root = getPlanRoot(planPath);
+  if (root === null || !parseRunId(runId) || !statusOf(root)) return false;
+  if (findProjectRoot(root) !== root || getPlanPath(runId, root) !== path.resolve(planPath)) return false;
+  const commonDir = async (cwd: string): Promise<string | undefined> => {
+    const dir = await git(cwd, ['rev-parse', '--git-common-dir']);
+    return dir ? fs.realpathSync(path.resolve(cwd, dir)) : undefined;
+  };
+  const theirs = await git(root, ['rev-parse', '--show-toplevel']) ? await commonDir(root) : undefined;
+  return theirs !== undefined && theirs === await commonDir(directory);
 }
 
 /**

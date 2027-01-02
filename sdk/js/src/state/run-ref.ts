@@ -53,8 +53,6 @@ export class NotSaved extends Error {
 
 /** Where a save on the code host stands to the one here: none there, this one, one that this one continues, or any other */
 export type OnRemote = 'none' | 'same' | 'behind' | 'ahead';
-/** Where the record here stands to the last save here */
-export type OnDisk = 'continues' | 'behind' | 'differs';
 /** Where an event log here stands to the one in a save. A longer one goes on from it */
 export type LogOnDisk = 'same' | 'longer' | 'behind' | 'differs';
 
@@ -80,16 +78,6 @@ export function compareLogs(here: string, saved: string): LogOnDisk {
   if (ours === theirs) return 'same';
   if (theirs === '' || ours.startsWith(`${theirs}\n`)) return 'longer';
   return theirs.startsWith(ours) ? 'behind' : 'differs';
-}
-
-/** When a state file was last written, as it says itself. Empty when it does not */
-export function updatedAt(state: string | undefined): string {
-  try {
-    const { updated_at: time } = JSON.parse(state ?? '') as { updated_at?: unknown };
-    return typeof time === 'string' ? time : '';
-  } catch {
-    return '';
-  }
 }
 
 /** The event log in a working tree. Empty when there is none. @throws Error when it is no plain file */

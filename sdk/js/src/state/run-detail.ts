@@ -29,6 +29,8 @@ const DETAIL_DIR = 'detail';
 /** Where the files of the record are that a restore replaced */
 const REPLACED_DIR = 'replaced';
 const IGNORE_FILE = '.gitignore';
+/** Folder in the detail folder where its ignore file is made before it gets its place */
+const MAKING_DIR = '.making';
 /** The rule that hides the whole folder, this file included */
 const IGNORE_RULE = '*';
 /** Longest that git may take to answer */
@@ -268,8 +270,19 @@ export class RunDetail {
       this.warn('detail_not_ignored',
         `${this.displayDir()} had lost its own ignore rule, which is put back. Until then, its files could be committed`);
     }
-    fs.rmSync(file, { recursive: true, force: true });
-    writePlain(file, `${IGNORE_RULE}\n`, 'replace');
+    // Until the rule is there, git could stage the file. It is made in a folder that it makes git
+    // ignore there too, and gets its place with its content
+    const making = path.join(realDir, MAKING_DIR);
+    fs.rmSync(making, { recursive: true, force: true });
+    try {
+      fs.mkdirSync(making);
+      const made = path.join(making, IGNORE_FILE);
+      fs.writeFileSync(made, `${IGNORE_RULE}\n`, { flag: 'wx' });
+      if (statusOf(file)?.isDirectory()) fs.rmSync(file, { recursive: true, force: true });
+      fs.renameSync(made, file);
+    } finally {
+      fs.rmSync(making, { recursive: true, force: true });
+    }
     return true;
   }
 

@@ -8,8 +8,10 @@
  *
  * What git prints is not read but for the listing of the remote. The download names no
  * ref to write, so that no setting of the project for its own fetches can write one.
- * When the download of all runs fails, each is downloaded by itself: one that is damaged
- * does not hold the others up. Each ref is moved by itself, from the save it was seen at.
+ * When the download of all runs fails, or takes more than its part of the time, each is
+ * downloaded by itself: one that is damaged does not hold the others up. A remote that
+ * fails several times in a row is not asked any more: a sign-in that fails again and again
+ * can lock an account. Each ref is moved by itself, from the save it was seen at.
  */
 
 import { git, runGit } from './run-git.js';
@@ -18,6 +20,12 @@ import { FACT_FORMS } from './run-facts.js';
 
 /** Most that is read of a listing: some hundred thousand runs */
 const MAX_LISTING_BYTES = 64 * 1024 * 1024;
+/** Part of the time that the download of all runs may take. The rest is for single ones */
+const SHARE_OF_ALL = 1 / 2;
+/** Part of the time that the download of one of them may take */
+const SHARE_OF_ONE = 1 / 8;
+/** After so many single downloads in a row that failed, the remote counts as gone */
+const MAX_FAILURES = 3;
 
 /** What became of a run's ref here */
 export type RunFetchStatus =
@@ -36,7 +44,7 @@ export type RunFetchStatus =
   | 'not_on_remote'
   /** Git here did not write it, or what the remote has under the name is no save */
   | 'not_written'
-  /** The remote has it, and its download failed or did not end in time */
+  /** The remote has it, and its download failed, did not end in time, or was not tried after others that failed */
   | 'not_fetched';
 
 /** How the remote's ref of a run stands to the one here */
@@ -247,10 +255,15 @@ export async function fetchRuns(workingDirectory: string, runIds: string[] = [],
     // Its place among the others
     if (!statuses.has(runId)) statuses.set(runId, 'not_written');
   }
-  const deadline = Date.now() + (options.timeoutMs ?? PUSH_TIMEOUT_MS);
-  const isHere = wanted.length > 0 && await download(workingDirectory, wanted.map(({ ref }) => ref), deadline - Date.now());
+  const limit = options.timeoutMs ?? PUSH_TIMEOUT_MS;
+  const deadline = Date.now() + limit;
+  const isOne = wanted.length === 1;
+  const isHere = wanted.length > 0 && await download(workingDirectory, wanted.map(({ ref }) => ref), isOne ? limit : limit * SHARE_OF_ALL);
+  let failures = isOne ? MAX_FAILURES : 0;
   for (const { ref, save } of wanted) {
-    const isFetched = isHere || await download(workingDirectory, [ref], deadline - Date.now());
+    const isFetched = isHere
+      || (failures < MAX_FAILURES && await download(workingDirectory, [ref], Math.min(limit * SHARE_OF_ONE, deadline - Date.now())));
+    failures = isFetched ? 0 : failures + 1;
     statuses.set(ref.runId, isFetched ? await moveRef(ref, save) : 'not_fetched');
   }
   return [...statuses].map(([runId, status]) => ({ run_id: runId, status }));

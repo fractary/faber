@@ -322,8 +322,7 @@ describe('a run on another machine', () => {
 
       // The state is there, so the folder is the run's also without its plan
       fs.rmSync(path.join(own, 'plan.json'));
-      fs.writeFileSync(path.join(own, name), JSON.stringify({ ...readJson(path.join(own, name)), status: 'failed' }));
-      expect(await execute(first, 'plans/one/plan.json', '--resume', runId)).toMatchObject({ out: expect.stringContaining(own) });
+      expect(await execute(first, 'plans/one/plan.json', '--resume', runId, '--restore')).toMatchObject({ code: 0, out: expect.stringContaining(own) });
       expect(fs.existsSync(path.join(own, 'plan.json'))).toBe(true);
       expect(statesIn(folder(first))).toEqual([]);
     });

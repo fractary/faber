@@ -30,9 +30,10 @@ import { highestEventId } from './run-events.js';
 import type { RunPushReason, RunSaveReason, RunWarningCode } from './run-events.js';
 import { git } from './run-git.js';
 import {
-  ASK_TIMEOUT_MS, NotSaved, PUSH_TIMEOUT_MS, RUN_REF_PREFIX, RUN_SAVE_REMOTE, RunRef, compareLogs, readEventLog, readSummaryFile, saverEnvironment, updatedAt,
+  ASK_TIMEOUT_MS, NotSaved, PUSH_TIMEOUT_MS, RUN_REF_PREFIX, RUN_SAVE_REMOTE, RunRef, readEventLog, readSummaryFile, saverEnvironment,
 } from './run-ref.js';
-import type { OnDisk } from './run-ref.js';
+import { compareRecords, isOlder, parseJson } from './run-progress.js';
+import type { RecordStanding } from './run-progress.js';
 import type { RunSaveErrorCode, RunStateStore, RunWork } from './run-state.js';
 
 /** Most that git may print about the paths that changed */
@@ -87,8 +88,10 @@ export type RunNotStartedReason =
   | 'not_written'
   /** The state file here holds no state */
   | 'record_not_readable'
-  /** The record is not here, and another worktree of the repository has it, or git did not say */
-  | 'record_elsewhere';
+  /** Another worktree of the repository has the run's record, or git did not say */
+  | 'record_elsewhere'
+  /** The record here is complete and the last save is not, and the one does not go on from the other */
+  | 'record_complete';
 
 /** The run has a runner, or a newer record than this one, so it was not started. No step ran, and its record is as it was */
 export class RunNotStartedError extends Error {
@@ -98,8 +101,25 @@ export class RunNotStartedError extends Error {
   }
 }
 
-/** What a person types to get the saves of a run from the code host. It never replaces one that is here */
-export const fetchCommand = (runId: string): string => `\`fractary-faber runs fetch ${runId}\``;
+/** A command inside a sentence. One that has a backtick itself, as in the name of a folder, gets none around it: they would end at that one */
+const quoted = (command: string): string => (command.includes('`') ? command : `\`${command}\``);
+
+/** Where a command is to be typed, when that is not where this process is */
+function typedIn(repository: string): string {
+  try {
+    const [here, there] = [process.cwd(), repository].map((dir) => fs.realpathSync(dir));
+    if (here === there || here.startsWith(there + path.sep)) return '';
+  } catch {
+    // A step can have removed the folder that this process is in
+  }
+  return ` in the folder ${repository}`;
+}
+
+/**
+ * What a person types to get the saves of a run from the code host. It never replaces one that is here.
+ * @param repository - A folder in the repository that is to get them: a plan's path can lead to another one
+ */
+export const fetchCommand = (runId: string, repository: string): string => `${quoted(`fractary-faber runs fetch ${runId}`)}${typedIn(repository)}`;
 
 /** Whether two paths name one file, which need not be there. A folder above it can be a link */
 function isSameFile(one: string, other: string): boolean {
@@ -120,11 +140,12 @@ function isSameFile(one: string, other: string): boolean {
 /**
  * What a person types, in the folder this process is in, to go on with a run: with the path
  * of its plan when the run's ID alone would not lead there.
+ * @param withPath - Name the path in any case, which says that the run is meant to be there
  */
-export function resumeCommand(runId: string, planPath: string): string {
+export function resumeCommand(runId: string, planPath: string, withPath = false): string {
   let isFound = false;
   try {
-    isFound = isSameFile(getPlanPath(runId), planPath);
+    isFound = !withPath && isSameFile(getPlanPath(runId), planPath);
   } catch {
     // A step can have removed the folder that this process is in
   }
@@ -133,9 +154,12 @@ export function resumeCommand(runId: string, planPath: string): string {
 }
 
 /** What a person types to put the last save of a run in the place of its record here */
-export const restoreCommand = (runId: string, planPath: string): string => `\`${resumeCommand(runId, planPath)} --restore\``;
+export const restoreCommand = (runId: string, planPath: string): string => quoted(`${resumeCommand(runId, planPath)} --restore`);
+/** What a person types to have a run in the folder of this plan, and in no other */
+export const resumeThere = (runId: string, planPath: string, restore = false): string =>
+  quoted(`${resumeCommand(runId, planPath, true)}${restore ? ' --restore' : ''}`);
 /** How a person gets a run's ref out of the way. A ref that is broken can need the second way */
-export const deleteRefHint = (ref: string): string => `\`git update-ref --no-deref -d ${ref}\` or as a file in the git folder`;
+export const deleteRefHint = (ref: string, repository: string): string => `\`git update-ref --no-deref -d ${ref}\`${typedIn(repository)} or as a file in the git folder`;
 
 /** The error for a copy of a record that a runner stopped on because another one continued the run */
 export function copyRefused(runId: string, planPath: string): RunNotStartedError {
@@ -149,13 +173,17 @@ export function otherRunnerAlive(runId: string, pid: number, aliveFile: string |
     `another runner on this machine works on it, process ${pid}. If that process is no runner, delete ${aliveFile}`);
 }
 
-/** The error for a record here that the last save here does not belong to */
-export function unlikeLastSave(runId: string, onDisk: 'behind' | 'differs', planPath: string): RunNotStartedError {
+/** The error for a record here that does not go on from the last save here */
+export function unlikeLastSave(runId: string, standing: Exclude<RecordStanding, 'goes_on'>, planPath: string): RunNotStartedError {
   const ref = `${RUN_REF_PREFIX}${runId}`;
-  if (onDisk === 'differs') {
+  if (!isOlder(standing)) {
+    const why = {
+      logs_differ: `its event log here and the one in its last save, ${ref}, went on in different ways`,
+      states_differ: `its state here and the one in its last save, ${ref}, went on in different ways: each has steps or approvals that the other lacks`,
+      log_lacks_lines: `its event log here lacks lines of its last save, ${ref}, and its state here has steps or approvals that this save lacks`,
+    }[standing];
     return new RunNotStartedError(runId, 'copy_differs',
-      `its event log here and the one in its last save, ${ref}, went on in different ways. Resume it where it ran last, `
-      + `or put that save in the place of the record here with ${restoreCommand(runId, planPath)}`);
+      `${why}. Resume it where it ran last, or put that save in the place of the record here with ${restoreCommand(runId, planPath)}`);
   }
   return new RunNotStartedError(runId, 'copy_behind',
     `it is older than the last save of the run, ${ref}. Put that save in its place with ${restoreCommand(runId, planPath)}`);
@@ -164,13 +192,15 @@ export function unlikeLastSave(runId: string, onDisk: 'behind' | 'differs', plan
 /**
  * The error for a run that the remote has a save of which is not here.
  * @param here - What the run's ref here is: saves that the remote's is not among, one that is broken, or none
+ * @param repository - A folder in the repository that is meant by here
  */
-export function remoteAhead(runId: string, here: 'not_among' | 'broken' | 'none'): RunNotStartedError {
+export function remoteAhead(runId: string, here: 'not_among' | 'broken' | 'none', repository: string): RunNotStartedError {
   const ref = `${RUN_REF_PREFIX}${runId}`;
+  const fetch = fetchCommand(runId, repository);
   const why = {
-    not_among: `that is not among the saves here. Resume it where it ran last, or get that save with ${fetchCommand(runId)}, and resume the run`,
-    broken: `, and the ref here, ${ref}, cannot be used. Delete it, with ${deleteRefHint(ref)}, get the save with ${fetchCommand(runId)}, and resume the run`,
-    none: `, and there is none here. Get it with ${fetchCommand(runId)}, and resume the run`,
+    not_among: `that is not among the saves here. Resume it where it ran last, or get that save with ${fetch}, and resume the run`,
+    broken: `, and the ref here, ${ref}, cannot be used. Delete it, with ${deleteRefHint(ref, repository)}, get the save with ${fetch}, and resume the run`,
+    none: `, and there is none here. Get it with ${fetch}, and resume the run`,
   }[here];
   return new RunNotStartedError(runId, 'remote_ahead', `the remote ${RUN_SAVE_REMOTE} has a save of it${here === 'not_among' ? ' ' : ''}${why}`);
 }
@@ -245,8 +275,8 @@ export class RunSaver {
     let broken = false;
     try {
       await this.readTip();
-      const onDisk = await this.compareWithTip();
-      if (onDisk !== 'continues') return unlikeLastSave(runId, onDisk, this.planPath);
+      const standing = await this.compareWithTip();
+      if (standing !== 'goes_on') return unlikeLastSave(runId, standing, this.planPath);
     } catch (error) {
       // Nothing is known of the save here. The first save tries again, and warns
       this.tipRead = false;
@@ -256,7 +286,7 @@ export class RunSaver {
     if (this.options.mode === 'local') return undefined;
     const answer = await this.repo.ask(this.tip, Date.now() + Math.min(this.pushLimit, ASK_TIMEOUT_MS));
     if (typeof answer === 'object') this.notAsked = answer.reason;
-    else if (answer === 'ahead') return remoteAhead(runId, broken ? 'broken' : this.tip === null ? 'none' : 'not_among');
+    else if (answer === 'ahead') return remoteAhead(runId, broken ? 'broken' : this.tip === null ? 'none' : 'not_among', this.options.workingDirectory);
     return undefined;
   }
 
@@ -345,14 +375,9 @@ export class RunSaver {
     this.tipRead = true;
   }
 
-  /**
-   * Whether the record here is the one to go on from: its log has lines that the log in the last
-   * save lacks, and all of that one's, or the two are the same and its state is not older than
-   * the one there. A clock says nothing against a log: it can be behind on this machine.
-   * @throws NotSaved when one of them cannot be read
-   */
-  private async compareWithTip(): Promise<OnDisk> {
-    if (this.tip === null) return 'continues';
+  /** Whether the record here is the one to go on from, next to the last save. @throws NotSaved when one of them cannot be read */
+  private async compareWithTip(): Promise<RecordStanding> {
+    if (this.tip === null) return 'goes_on';
     const { statePath, eventsPath } = this.runState;
     const planDir = path.dirname(statePath);
     const open = await this.repo.open(this.tip);
@@ -364,10 +389,7 @@ export class RunSaver {
     } catch {
       throw new NotSaved('summary_not_readable');
     }
-    const log = compareLogs(here, await saved(eventsPath) ?? '');
-    if (log !== 'same') return log === 'longer' ? 'continues' : log;
-    const then = Date.parse(updatedAt(await saved(statePath)));
-    return Date.parse(this.runState.state.updated_at) < then ? 'behind' : 'continues';
+    return compareRecords({ state: this.runState.state, log: here }, { state: parseJson(await saved(statePath)), log: await saved(eventsPath) ?? '' });
   }
 
   /** Write one save, and move the ref to it. @throws NotSaved */
@@ -378,7 +400,7 @@ export class RunSaver {
       // It could not be read when the run started. Whose the save there is cannot be told any
       // more, so it stays as it is, and this run does not count as one that another runner has
       await this.readTip();
-      if (await this.compareWithTip() !== 'continues') {
+      if (await this.compareWithTip() !== 'goes_on') {
         this.tipRead = false;
         throw new NotSaved('ref_not_usable');
       }
