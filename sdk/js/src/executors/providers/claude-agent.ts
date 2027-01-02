@@ -85,6 +85,26 @@ function sessionModel(context: ClaudeAgentExecuteOptions, config: StepExecutorCo
   return context.runtimeConfig?.model || config.model || DEFAULT_MODEL;
 }
 
+/**
+ * The settings of every session. They keep out the cloud connectors of the account that is
+ * signed in on the machine, which `settingSources` does not: they are no settings source.
+ * The Agent SDK takes a file or an object, not both, so a run's own settings file is read
+ * here, and the key is set on top of it.
+ * @throws When the file cannot be read or does not hold a JSON object
+ */
+function sessionSettings(file: string | undefined, workingDirectory: string): Record<string, unknown> {
+  let own = {};
+  if (file) {
+    // From the working directory, as the harness reads a path
+    const data: unknown = JSON.parse(fs.readFileSync(path.resolve(workingDirectory, file), 'utf-8'));
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+      throw new Error(`${file} must hold a JSON object`);
+    }
+    own = data;
+  }
+  return { ...own, disableClaudeAiConnectors: true };
+}
+
 export class ClaudeAgentExecutor implements Executor {
   readonly provider = 'claude-agent';
 
@@ -234,6 +254,23 @@ export class ClaudeAgentExecutor implements Executor {
     // Build hierarchical system prompt
     const composedPrompt = promptContext ? buildSystemPrompt(promptContext) : undefined;
 
+    let settings: Record<string, unknown>;
+    try {
+      settings = sessionSettings(runtimeConfig.settings, context.workingDirectory);
+    } catch (error) {
+      return {
+        output: '',
+        status: 'failure',
+        error: "The run's settings file could not be read, or is not a JSON object",
+        error_detail: error instanceof Error ? error.message : String(error),
+        metadata: {
+          provider: this.provider,
+          model,
+          duration_ms: Date.now() - startTime,
+        },
+      };
+    }
+
     // What the session reports at its start that it loaded, for the run's record
     let started: Pick<ExecutorResult, 'loaded' | 'facts_not_written'> | undefined;
 
@@ -277,12 +314,15 @@ export class ClaudeAgentExecutor implements Executor {
           // MCP servers from step config
           mcpServers: runtimeConfig.mcp,
 
-          // Plugins and a settings file the run applies to every session, on top of the project's
+          // Plugins the run applies to every session, on top of the project's
           ...(runtimeConfig.plugins && runtimeConfig.plugins.length > 0 && {
             plugins: runtimeConfig.plugins.map((dir) => ({ type: 'local' as const, path: dir })),
           }),
           ...(extendedContext.sessionId && { sessionId: extendedContext.sessionId }),
-          ...(runtimeConfig.settings && { settings: runtimeConfig.settings }),
+          settings,
+
+          // The run's transcript is the one copy of a session, and no session is resumed
+          persistSession: false,
 
           // A CLI run has no one to answer a permission prompt, so a tool call
           // that needs permission is denied unless allowedTools or the project's
