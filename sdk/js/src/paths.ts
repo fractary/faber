@@ -86,7 +86,7 @@ export function findInvalidStepIds(
   return Object.entries(phases).flatMap(([name, phase], p) => {
     const phaseName = STEP_ID_PATTERN.test(name) ? name : `number ${p + 1}`;
     return (phase.steps ?? []).flatMap((step, s) =>
-      isStepId(step.id) ? [] : [`step ${s + 1} of phase ${phaseName}`]
+      isStepId((step as { id?: unknown } | null)?.id) ? [] : [`step ${s + 1} of phase ${phaseName}`]
     );
   });
 }

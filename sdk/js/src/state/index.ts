@@ -51,13 +51,19 @@ export type {
   RunStepDecidedBy,
 } from './run-events.js';
 export type { RunFactField, RunFacts, RunPlugin, RunStepFacts, RunStepLoaded } from './run-facts.js';
-export { WORKFLOW_ID_FORM, workflowIdForEvent } from './run-events.js';
+export { RUN_PHASES, WORKFLOW_ID_FORM, workflowIdForEvent } from './run-events.js';
 export { RunDetail } from './run-detail.js';
 export { mayNameApprover } from './approver-name.js';
 export type { RunDetailLog, RunDetailOptions } from './run-detail.js';
 export type { RunDetailArchive, RunDetailArchiveOutcome, RunDetailStorage } from './run-detail-archive.js';
 export { readDetailArchive } from './detail-archive-source.js';
-export { RUN_REF_PREFIX, RUN_SAVE_REMOTE, RunNotStartedError, RunSaver } from './run-save.js';
+export { RUN_REF_PREFIX, RUN_SAVE_REMOTE } from './run-ref.js';
+export { RunFetchError, fetchRuns, listRemoteRuns } from './run-fetch.js';
+export type { FetchedRun, ListedRun, RunFetchOptions, RunFetchProblem, RunFetchStatus, RunListStatus } from './run-fetch.js';
+export { findPlanFault } from './plan-check.js';
+export { isRunPlace, restoreRun } from './run-restore.js';
+export type { RunRestoreOptions, RunRestoreOutcome, SavedPlan } from './run-restore.js';
+export { RunNotStartedError, RunSaver, resumeCommand } from './run-save.js';
 export type { RunNotStartedReason, RunSaverOptions } from './run-save.js';
 export { RUN_SAVE_VARIABLE, readRunSave } from './run-save-setting.js';
 export type { RunSaveSetting } from './run-save-setting.js';

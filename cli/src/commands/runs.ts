@@ -1,5 +1,5 @@
 /**
- * Runs command - Query FABER run paths
+ * Runs command - Query FABER run paths, and fetch the saves of runs
  *
  * This command provides access to run directory and file paths for scripts and tools.
  * It uses the SDK's centralized path definitions, ensuring consistency across all tools.
@@ -14,6 +14,9 @@
  *
  * Active workflow tracking: .fractary/faber/runs/.active-run-id
  * - Contains the run ID of the currently active workflow in this worktree
+ *
+ * `runs fetch` brings the saves of runs from the code host: the git refs
+ * refs/faber/runs/{run_id} of the remote `origin`
  */
 
 import { Command } from 'commander';
@@ -29,7 +32,11 @@ import {
   getActiveRunIdPath,
   findProjectRoot,
   RELATIVE_PATHS,
+  RunFetchError,
+  fetchRuns,
+  listRemoteRuns,
 } from '@fractary/faber';
+import type { RunFetchStatus, RunListStatus } from '@fractary/faber';
 
 /** Resolve a run path with `resolve`, returning it absolute and relative to the project root */
 function resolveRunPath(resolve: (projectRoot: string) => string): { absolute: string; relative: string } {
@@ -38,9 +45,37 @@ function resolveRunPath(resolve: (projectRoot: string) => string): { absolute: s
   return { absolute, relative: path.relative(projectRoot, absolute).split(path.sep).join('/') };
 }
 
+/** Longest time limit that can be given: a day */
+const MAX_TIMEOUT_S = 86_400;
+/** The time limit of `runs fetch` when none is given */
+const FETCH_TIMEOUT_S = 120;
+
+/** The time limit in milliseconds, or undefined when none is given. @throws Error when it is no whole number of seconds */
+function timeLimit(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const seconds = /^\d{1,6}$/.test(value) ? Number(value) : 0;
+  if (seconds < 1 || seconds > MAX_TIMEOUT_S) throw new Error(`Invalid --timeout: "${value}" is not a whole number of seconds from 1 to ${MAX_TIMEOUT_S}`);
+  return seconds * 1000;
+}
+
+/** What `runs fetch` says of each run, for a person to read */
+const FETCHED: Record<RunFetchStatus | RunListStatus, string> = {
+  new: 'new here',
+  moved: 'moved forward',
+  same: 'already the same',
+  kept_ahead: 'kept: this machine has saves that the code host lacks',
+  kept_differs: 'kept: this machine has saves that the code host\'s do not continue',
+  kept: 'kept: its ref here names no save, or git did not say how it stands to the code host\'s',
+  not_on_remote: 'not on the code host',
+  not_fetched: 'not fetched: its download from the code host failed',
+  not_written: 'not written: git here did not write its ref, or what the code host has is no save',
+  different: 'here, and not the same',
+  not_here: 'not here',
+};
+
 export function createRunsCommand(): Command {
   const runsCmd = new Command('runs')
-    .description('Query FABER run paths');
+    .description('Query FABER run paths, and fetch the saves of runs');
 
   runsCmd
     .command('dir')
@@ -128,6 +163,49 @@ export function createRunsCommand(): Command {
         }
       } catch (error) {
         console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+      }
+    });
+
+  runsCmd
+    .command('fetch')
+    .description('Bring the saves of runs from the remote origin. Nothing here is replaced')
+    .argument('[run_ids...]', 'Run IDs (optional - omit for every run)')
+    .option('--list', 'Only name the runs that the remote has, without a download')
+    .option('--timeout <seconds>', `Longest that all of it may take (default ${FETCH_TIMEOUT_S}, and 30 with --list)`)
+    .option('--json', 'Output as JSON')
+    .action(async (runIds: string[], options: { list?: boolean; timeout?: string; json?: boolean }) => {
+      try {
+        const timeoutMs = timeLimit(options.timeout);
+        const root = findProjectRoot();
+        const runs: Array<{ run_id: string; status: RunFetchStatus | RunListStatus; timed_out?: true }> = options.list
+          ? await listRemoteRuns(root, runIds, { timeoutMs })
+          : await fetchRuns(root, runIds, { timeoutMs });
+        if (options.json) {
+          console.log(JSON.stringify({ runs }, null, 2));
+        } else if (runs.length === 0) {
+          console.log('The remote origin has no saves of runs');
+        } else {
+          const tooShort = `not fetched: its download did not end in time. All of it had ${options.timeout ?? FETCH_TIMEOUT_S} seconds: `
+            + 'give more with --timeout <seconds>, or name this run alone, which gives it the whole limit';
+          for (const { run_id: runId, status, timed_out: isTimedOut } of runs) {
+            const text = options.list && status === 'same' ? 'here, and the same' : isTimedOut ? tooShort : FETCHED[status];
+            console.log(`${runId}: ${text}`);
+            if (status === 'kept_differs') {
+              console.log(`  To take the code host's instead, delete the one here with \`git update-ref --no-deref -d refs/faber/runs/${runId}\`, and fetch the run again`);
+            }
+          }
+        }
+        if (runs.some(({ status }) => status === 'not_written' || status === 'not_fetched')) process.exit(1);
+      } catch (error) {
+        const isTooShort = error instanceof RunFetchError && error.reason === 'remote_timeout';
+        const message = `${error instanceof Error ? error.message : String(error)}`
+          + (isTooShort ? `. Give it more with --timeout <seconds>${options.list ? '' : '. A run that is named alone has the whole limit for its download'}` : '');
+        if (options.json) {
+          console.error(JSON.stringify({ status: 'error', error: { code: error instanceof RunFetchError ? error.reason : 'failed', message } }));
+        } else {
+          console.error(`Error: ${message}`);
+        }
         process.exit(1);
       }
     });

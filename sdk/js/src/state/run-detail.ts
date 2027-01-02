@@ -10,6 +10,7 @@
  *     .gitignore
  *     .archive.json                     (what storage has, see run-detail-archive.ts)
  *     steps/{phase}.{step_id}.{attempt}/
+ *     replaced/{n}/                     (a state file and a log that a restore replaced, see run-restore.ts)
  *
  * A commit step may stage everything, so a file is written only when git says
  * that its path is ignored. The steps of a run can change the folder while it goes
@@ -25,7 +26,11 @@ import type { RunWarningCode } from './run-events.js';
 import type { RunStateStore } from './run-state.js';
 
 const DETAIL_DIR = 'detail';
+/** Where the files of the record are that a restore replaced */
+const REPLACED_DIR = 'replaced';
 const IGNORE_FILE = '.gitignore';
+/** Folder in the detail folder where its ignore file is made before it gets its place */
+const MAKING_DIR = '.making';
 /** The rule that hides the whole folder, this file included */
 const IGNORE_RULE = '*';
 /** Longest that git may take to answer */
@@ -86,14 +91,14 @@ export function openPlain(file: string, flags: number): number {
 }
 
 /** Write to a plain file that no other name has: what goes to one that git can stage would be there too */
-function writePlain(file: string, content: string, mode: 'replace' | 'append'): void {
+function writePlain(file: string, content: string | Buffer, mode: 'replace' | 'append'): void {
   const { O_WRONLY, O_CREAT, O_APPEND } = fs.constants;
   // A file that is gone is not made again to append to it: it would look like the whole
   const fd = openPlain(file, O_WRONLY | (mode === 'replace' ? O_CREAT : O_APPEND));
   try {
     if (fs.fstatSync(fd).nlink !== 1) throw new Error('The file has another name, or none');
     if (mode === 'replace') fs.ftruncateSync(fd);
-    fs.writeFileSync(fd, content, 'utf-8');
+    fs.writeFileSync(fd, content);
   } finally {
     fs.closeSync(fd);
   }
@@ -160,7 +165,8 @@ export class RunDetail {
   private notSaved = false;
 
   constructor(
-    private readonly runState: RunStateStore,
+    /** Of a store, what says where the detail is. A record that is replaced can be one that no store loads */
+    private readonly runState: Pick<RunStateStore, 'runId' | 'statePath' | 'stepAttempts'>,
     private readonly options: RunDetailOptions
   ) {}
 
@@ -218,6 +224,30 @@ export class RunDetail {
   }
 
   /**
+   * Keep files of the record that a restore is about to replace, in a new folder `replaced/{n}`.
+   * @returns The folder's absolute path, or undefined when not all of them were written
+   */
+  keepReplaced(files: Array<{ name: string; content: Buffer }>): string | undefined {
+    let replaced: string | undefined;
+    try {
+      const parent = path.join(this.dir, REPLACED_DIR);
+      const numbers = statusOf(parent) ? fs.readdirSync(parent).map(Number).filter(Number.isSafeInteger) : [];
+      const folder = path.join(REPLACED_DIR, String(Math.max(0, ...numbers) + 1));
+      replaced = path.join(this.dir, folder);
+      if (files.every(({ name, content }) => this.write(folder, name, content, 'What a restore replaced is not kept') !== undefined)) return replaced;
+    } catch {
+      // As when one of them was not written
+    }
+    try {
+      // Half of a record would look like one that was replaced
+      if (replaced !== undefined) fs.rmSync(replaced, { recursive: true, force: true });
+    } catch {
+      // It stays, in a folder that git ignores
+    }
+    return undefined;
+  }
+
+  /**
    * Put the folder's ignore rule back when a step took it away, and warn. For a stop of
    * the run, after which nothing is written there. Without a folder there is nothing to do.
    */
@@ -240,8 +270,19 @@ export class RunDetail {
       this.warn('detail_not_ignored',
         `${this.displayDir()} had lost its own ignore rule, which is put back. Until then, its files could be committed`);
     }
-    fs.rmSync(file, { recursive: true, force: true });
-    writePlain(file, `${IGNORE_RULE}\n`, 'replace');
+    // Until the rule is there, git could stage the file. It is made in a folder that it makes git
+    // ignore there too, and gets its place with its content
+    const making = path.join(realDir, MAKING_DIR);
+    fs.rmSync(making, { recursive: true, force: true });
+    try {
+      fs.mkdirSync(making);
+      const made = path.join(making, IGNORE_FILE);
+      fs.writeFileSync(made, `${IGNORE_RULE}\n`, { flag: 'wx' });
+      if (statusOf(file)?.isDirectory()) fs.rmSync(file, { recursive: true, force: true });
+      fs.renameSync(made, file);
+    } finally {
+      fs.rmSync(making, { recursive: true, force: true });
+    }
     return true;
   }
 
@@ -253,7 +294,7 @@ export class RunDetail {
   private write(
     folder: string,
     name: string,
-    content: string,
+    content: string | Buffer,
     what = 'Step output, transcripts and error details of this run are not saved'
   ): string | undefined {
     let createdDir: string | undefined;
