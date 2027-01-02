@@ -9,6 +9,7 @@
  * fractary-faber-workflow-run skill, not the CLI.
  */
 
+import { existsSync, readFileSync, realpathSync } from 'fs';
 import os from 'os';
 import { Command } from 'commander';
 import chalk from 'chalk';
@@ -31,6 +32,7 @@ import {
   workflowIdForEvent,
   RunStateStore,
   parseRunId,
+  getPlanPath,
   getRunsDir,
   getStatePath,
   getPlanRoot,
@@ -38,9 +40,10 @@ import {
   mayNameApprover,
   readDetailArchive,
   readRunSave,
+  restoreRun,
   RunNotStartedError,
 } from '@fractary/faber';
-import type { RunDetailArchiveOutcome, RunSaveErrorCode, RunState } from '@fractary/faber';
+import type { RunDetailArchiveOutcome, RunRestoreOutcome, RunSaveErrorCode, RunState } from '@fractary/faber';
 import { parsePositiveInteger } from '../../utils/validation.js';
 import { getCliVersion } from '../../lib/version.js';
 
@@ -702,34 +705,64 @@ export const EXIT_AWAITING_APPROVAL = 3;
 export function createWorkflowExecuteCommand(): Command {
   return new Command('workflow-execute')
     .description('Execute a workflow using the multi-model executor framework (CLI-native, no Claude Code required)')
-    .argument('<plan-path>', 'Path to plan.json file')
+    .argument('[plan-path]', 'Path to plan.json file. With --resume, it is found from the run ID when it is left out')
     .option('--model <model>', 'Default model override for all steps')
     .option('--harness <harness>', 'Default harness override: claude-code, opencode, codex, api')
     .option('--phase <phases>', 'Execute only specified phase(s) — comma-separated')
     .option('--step <step-id>', 'Execute only a specific step')
-    .option('--resume <run-id>', 'Resume an earlier run of this plan, skipping the steps it completed')
+    .option('--resume <run-id>', 'Resume an earlier run, skipping the steps it completed. A record that is not here is restored from the run\'s last save')
+    .option('--restore', 'Replace the run\'s record here with its last save, also when they differ (with --resume)')
     .option('--approve <step-id>', 'Approve the step a resumed run is waiting on (with --resume)')
     .option('--dry-run', 'Show what would execute without running')
     .option('--json', 'Output as JSON')
-    .action(async (planPath: string, options: {
+    .action(async (planPath: string | undefined, options: {
       model?: string;
       harness?: string;
       phase?: string;
       step?: string;
       resume?: string;
+      restore?: boolean;
       approve?: string;
       dryRun?: boolean;
       json?: boolean;
     }) => {
       let runState: RunStateStore | undefined;
+      /** The command that goes on with this run. It has the plan's path when the run ID alone would not lead there */
+      let resumeCommand = 'fractary-faber workflow-execute';
       try {
-        const fs = await import('fs/promises');
-        const path = await import('path');
+        if (options.restore && !options.resume) {
+          throw new Error('--restore needs --resume <run-id>: the run whose record here is replaced with its last save');
+        }
+        const resolvedPath = findPlanPath(planPath, options.resume);
+        // Runs are stored next to the plan: .fractary/faber/runs/{plan_id}/
+        const planDir = path.dirname(resolvedPath);
+        // Steps run in the root the plan belongs to: the worktree, or the project
+        // when no worktree was created
+        const workingDirectory = getPlanRoot(resolvedPath) ?? findProjectRoot();
 
-        // Load plan
-        const resolvedPath = path.resolve(planPath);
-        const planContent = await fs.readFile(resolvedPath, 'utf-8');
-        const plan = JSON.parse(planContent);
+        // Load plan. That of a run from another machine comes with the run's record
+        const readPlan = () => JSON.parse(readFileSync(resolvedPath, 'utf-8'));
+        let plan = options.resume && !existsSync(resolvedPath) ? undefined : readPlan();
+        if (options.resume) {
+          // Before anything is written into the folder of this plan
+          if (plan) assertRunOfPlan(options.resume, plan.id || path.basename(planDir));
+          if (!plan || !options.dryRun) {
+            const restored = await restoreRun({
+              runId: options.resume,
+              planDir,
+              workingDirectory,
+              mode: options.dryRun ? 'local' : readRunSave(workingDirectory).mode,
+              replace: options.restore,
+              dryRun: options.dryRun,
+              check: options.dryRun ? undefined : (state: RunState) => assertResumable(state, options.approve),
+            });
+            for (const line of options.dryRun ? [] : restoreText(restored)) {
+              // With --json, stdout holds the result only
+              (options.json ? console.error : console.log)(chalk.yellow(line));
+            }
+            plan ??= restored.plan === undefined ? readPlan() : JSON.parse(restored.plan);
+          }
+        }
 
         if (!plan.workflow?.phases) {
           throw new Error('Invalid plan: missing workflow.phases');
@@ -754,9 +787,8 @@ export function createWorkflowExecuteCommand(): Command {
         const planWorkId: string | undefined = plan.source?.work_id || plan.items?.[0]?.work_id;
         const workId = planWorkId || 'unknown';
         const issue = plan.items?.[0]?.issue;
-        // Runs are stored next to the plan: .fractary/faber/runs/{plan_id}/
-        const planDir = path.dirname(resolvedPath);
         const planId: string = plan.id || path.basename(planDir);
+        if (!isSameFile(path.join(getRunsDir(), String(planId), 'plan.json'), resolvedPath)) resumeCommand += ` ${planPath ?? resolvedPath}`;
         // A new run's record needs an ID in FABER's form. An earlier run is resumed under the ID it has
         if (!options.resume && !(typeof planId === 'string' && PLAN_ID_PATTERN.test(planId))) {
           throw new Error(
@@ -778,9 +810,6 @@ export function createWorkflowExecuteCommand(): Command {
           }
         }
         const branch = plan.items?.[0]?.branch?.name;
-        // Steps run in the root the plan belongs to: the worktree, or the project
-        // when no worktree was created
-        const workingDirectory = getPlanRoot(resolvedPath) ?? findProjectRoot();
 
         // Determine harness display
         // The executor's order: the workflow's defaults come before --harness and --model
@@ -839,26 +868,8 @@ export function createWorkflowExecuteCommand(): Command {
 
         // Run state: resume an earlier run of this plan, or start a new one
         if (options.resume) {
-          const parsed = parseRunId(options.resume);
-          if (!parsed) {
-            throw new Error(`Invalid run ID: ${options.resume} (expected ${planId}-run-{timestamp})`);
-          }
-          if (parsed.planId !== planId) {
-            throw new Error(`Run ${options.resume} belongs to plan ${parsed.planId}, not ${planId}`);
-          }
           const earlierRun = RunStateStore.load(planDir, options.resume);
-          if (earlierRun.state.status === 'completed') {
-            throw new Error(`Run ${options.resume} already completed. To run the plan again, omit --resume.`);
-          }
-          if (options.approve) {
-            const waiting = earlierRun.state.awaiting_approval;
-            if (earlierRun.state.status !== 'awaiting_approval' || !waiting) {
-              throw new Error(`Run ${options.resume} is not waiting for an approval`);
-            }
-            if (waiting.step_id !== options.approve) {
-              throw new Error(`Run ${options.resume} is waiting for approval of ${waiting.step_id}, not ${options.approve}`);
-            }
-          }
+          assertResumable(earlierRun.state, options.approve);
           runState = earlierRun;
         } else {
           const unfinished = RunStateStore.listForPlan(planDir).find((s) => s.status !== 'completed');
@@ -1020,9 +1031,9 @@ export function createWorkflowExecuteCommand(): Command {
           }
           if (waiting) {
             console.log(chalk.yellow(`\nWaiting for approval of ${waiting.phase}:${waiting.step_id}: ${waiting.reason}`));
-            console.log(chalk.cyan(`To approve and continue: fractary-faber workflow-execute ${planPath} --resume ${result.run_id} --approve ${waiting.step_id}`));
+            console.log(chalk.cyan(`To approve and continue: ${resumeCommand} --resume ${result.run_id} --approve ${waiting.step_id}`));
           } else if (result.run_status !== 'completed' && result.error_code !== 'other_runner') {
-            console.log(chalk.cyan(`\nTo resume: fractary-faber workflow-execute ${planPath} --resume ${result.run_id}`));
+            console.log(chalk.cyan(`\nTo resume: ${resumeCommand} --resume ${result.run_id}`));
           }
         }
 
@@ -1039,7 +1050,7 @@ export function createWorkflowExecuteCommand(): Command {
         }
       } catch (error) {
         if (runState && !options.json && !(error instanceof RunNotStartedError)) {
-          console.error(chalk.cyan(`To resume: fractary-faber workflow-execute ${planPath} --resume ${runState.runId}`));
+          console.error(chalk.cyan(`To resume: ${resumeCommand} --resume ${runState.runId}`));
         }
         handleWorkflowError(error, options);
       }
@@ -1047,6 +1058,73 @@ export function createWorkflowExecuteCommand(): Command {
 }
 
 // Helper functions
+
+/**
+ * Where the plan of a run is: at the path that was given, or, for a run that is resumed
+ * and when nothing is there, in the plan's folder under the project's runs folder.
+ */
+function findPlanPath(given: string | undefined, runId: string | undefined): string {
+  if (!runId) {
+    if (given === undefined) {
+      throw new Error('A plan path is needed: fractary-faber workflow-execute <plan-path>. Only --resume <run-id> finds the plan by itself');
+    }
+    return path.resolve(given);
+  }
+  if (given !== undefined && existsSync(path.resolve(given))) return path.resolve(given);
+  const planId = parseRunId(runId)?.planId;
+  // An older run can have an ID that is not in FABER's form, but none names another folder
+  if (!planId || planId === '.' || planId === '..' || /[/\\]/.test(planId)) {
+    throw new Error(`Invalid run ID: ${runId} (expected {plan_id}-run-{timestamp})`);
+  }
+  return getPlanPath(runId);
+}
+
+/** Whether two paths name one file. A folder above it can be a link */
+function isSameFile(one: string, other: string): boolean {
+  try {
+    return realpathSync(one) === realpathSync(other);
+  } catch {
+    return one === other;
+  }
+}
+
+/** @throws Error when a run is not one of the plan */
+function assertRunOfPlan(runId: string, planId: string): void {
+  const parsed = parseRunId(runId);
+  if (!parsed) {
+    throw new Error(`Invalid run ID: ${runId} (expected ${planId}-run-{timestamp})`);
+  }
+  if (parsed.planId !== planId) {
+    throw new Error(`Run ${runId} belongs to plan ${parsed.planId}, not ${planId}`);
+  }
+}
+
+/** @throws Error when a run cannot go on from this state, or not with this approval */
+function assertResumable(state: RunState, approve: string | undefined): void {
+  if (state.status === 'completed') {
+    throw new Error(`Run ${state.run_id} already completed. To run the plan again, omit --resume.`);
+  }
+  if (!approve) return;
+  const waiting = state.awaiting_approval;
+  if (state.status !== 'awaiting_approval' || !waiting) {
+    throw new Error(`Run ${state.run_id} is not waiting for an approval`);
+  }
+  if (waiting.step_id !== approve) {
+    throw new Error(`Run ${state.run_id} is waiting for approval of ${waiting.step_id}, not ${approve}`);
+  }
+}
+
+/** What a restore did, for a person to read */
+function restoreText({ restored, unsaved, kept }: RunRestoreOutcome): string[] {
+  if (!restored) return [];
+  const before = { missing: 'It was not here', behind: 'The one here was older', replaced: kept ? `The one here is kept in ${path.relative(process.cwd(), kept)}` : 'The one here could not be kept' }[restored];
+  const lines = [`Record: restored from its last save. ${before}`];
+  if (unsaved > 0) {
+    const [paths, were, are] = unsaved === 1 ? ['path', 'was', 'is'] : ['paths', 'were', 'are'];
+    lines.push(`Work: ${unsaved} changed ${paths} of the working tree it ran in ${were} in no commit at that save, and ${are} ${restored === 'missing' ? 'not here' : 'not in it'}`);
+  }
+  return lines;
+}
 
 /** Why a run stopped over its saves, for a person to read */
 const SAVE_STOPS: Record<RunSaveErrorCode, string> = {

@@ -1,0 +1,269 @@
+/**
+ * @fractary/faber - Run Ref
+ *
+ * The git ref of a run, `refs/faber/runs/{run_id}`: where it is, which save it names,
+ * what is in that save, and how it stands to the one on the code host and to the record
+ * in a working tree. It is only read here (run-save.ts writes it).
+ */
+
+import * as fs from 'fs';
+import * as path from 'path';
+import { PLAN_ID_PATTERN, parseRunId } from '../paths.js';
+import { openPlain, statusOf } from './run-detail.js';
+import type { RunPushReason, RunSaveReason } from './run-events.js';
+import { FACT_FORMS } from './run-facts.js';
+import { git, runGit, withoutLastBreak } from './run-git.js';
+import type { GitAnswer, GitOptions } from './run-git.js';
+
+/** Where the refs of runs are. The name of each is the run's ID */
+export const RUN_REF_PREFIX = 'refs/faber/runs/';
+/** The remote that saves are pushed to */
+export const RUN_SAVE_REMOTE = 'origin';
+/** Longest that one push may take. The first one can carry the work's commits too */
+export const PUSH_TIMEOUT_MS = 120_000;
+/** Longest that the question to the remote may take when a run starts */
+export const ASK_TIMEOUT_MS = 30_000;
+/** Largest summary file that is saved */
+const MAX_FILE_BYTES = 16 * 1024 * 1024;
+
+/** Who a save names, as its author and its committer */
+const IDENTITY = { name: 'FABER runner', email: 'runner@faber.invalid' };
+
+/** The environment of a call that makes a save or moves a ref. Without it git takes the machine's user */
+export function saverEnvironment(date?: string): NodeJS.ProcessEnv {
+  return {
+    GIT_AUTHOR_NAME: IDENTITY.name, GIT_AUTHOR_EMAIL: IDENTITY.email, GIT_COMMITTER_NAME: IDENTITY.name, GIT_COMMITTER_EMAIL: IDENTITY.email,
+    ...(date !== undefined && { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }),
+  };
+}
+
+/** Whether an ID can name the ref of a run: it is in FABER's form */
+export function canNameRef(runId: string): boolean {
+  const run = parseRunId(runId);
+  return run !== null && PLAN_ID_PATTERN.test(run.planId);
+}
+
+/** Why a save was not written */
+export class NotSaved extends Error {
+  /** @param refIsBroken - Git said that the run's ref is there and names no save */
+  constructor(readonly reason: RunSaveReason, readonly refIsBroken = false) {
+    super(reason);
+  }
+}
+
+/** Where a save on the code host stands to the one here: none there, this one, one that this one continues, or any other */
+export type OnRemote = 'none' | 'same' | 'behind' | 'ahead';
+/** Where the record here stands to the last save here */
+export type OnDisk = 'continues' | 'behind' | 'differs';
+
+/** The content of a summary file, or undefined when there is none */
+export function readSummaryFile(file: string): Buffer | undefined {
+  if (!statusOf(file)) return undefined;
+  const fd = openPlain(file, fs.constants.O_RDONLY);
+  try {
+    if (fs.fstatSync(fd).size > MAX_FILE_BYTES) throw new Error('The file is too large');
+    return fs.readFileSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Where an event log stands to the one in a save. Line breaks are compared as `\n`, and one at
+ * the end that only one of them has does not count: a checkout or an editor can change them.
+ */
+export function compareLogs(here: string, saved: string): OnDisk {
+  const plain = (log: string): string => withoutLastBreak(log.replace(/\r\n/g, '\n'));
+  const [ours, theirs] = [plain(here), plain(saved)];
+  if (theirs === '' || ours === theirs || ours.startsWith(`${theirs}\n`)) return 'continues';
+  return theirs.startsWith(ours) ? 'behind' : 'differs';
+}
+
+/** When a state file was last written, as it says itself. Empty when it does not */
+export function updatedAt(state: string | undefined): string {
+  try {
+    const { updated_at: time } = JSON.parse(state ?? '') as { updated_at?: unknown };
+    return typeof time === 'string' ? time : '';
+  } catch {
+    return '';
+  }
+}
+
+/** The event log in a working tree. Empty when there is none. @throws Error when it is no plain file */
+export function readEventLog(eventsPath: string): string {
+  const folder = path.dirname(eventsPath);
+  if (!statusOf(folder)) return '';
+  return readSummaryFile(path.join(fs.realpathSync(folder), path.basename(eventsPath)))?.toString('utf-8') ?? '';
+}
+
+/** The ref of one run, in the repository that a directory is in. `find` the repository first */
+export class RunRef {
+  /**
+   * The repository's folder that all its worktrees share, by its real path. A step can remove
+   * the worktree it works in, so what writes objects and moves the ref names this folder
+   */
+  private commonDir?: string;
+  /** The git folder of the working directory's own worktree, by which it is known to be still there */
+  private gitDir?: string;
+  /** Whether the remote did not answer in time. The caller sets it back */
+  timedOut = false;
+
+  constructor(readonly runId: string, private readonly workingDirectory: string) {}
+
+  get name(): string {
+    return `${RUN_REF_PREFIX}${this.runId}`;
+  }
+
+  /** In the folder that all worktrees share, where no commit step can stage it */
+  get aliveFile(): string | undefined {
+    return this.commonDir && path.join(this.commonDir, 'faber', 'runs', `${this.runId}.alive`);
+  }
+
+  get isFound(): boolean {
+    return this.commonDir !== undefined;
+  }
+
+  /** Find the repository. @throws NotSaved */
+  async find(): Promise<void> {
+    if (this.commonDir !== undefined) return;
+    if (!canNameRef(this.runId)) throw new NotSaved('run_id_form');
+    const cwd = this.workingDirectory;
+    const commonDir = await git(cwd, ['rev-parse', '--git-common-dir']);
+    // Not asked when the first answer took too long
+    const gitDir = commonDir && await git(cwd, ['rev-parse', '--absolute-git-dir']);
+    if (!commonDir || !gitDir) throw new NotSaved('no_repository');
+    this.gitDir = gitDir;
+    this.commonDir = fs.realpathSync(path.resolve(cwd, commonDir));
+  }
+
+  /** The ref of another run in the same repository, which was found */
+  of(runId: string): RunRef {
+    const other = new RunRef(runId, this.workingDirectory);
+    other.commonDir = this.commonDir;
+    other.gitDir = this.gitDir;
+    return other;
+  }
+
+  /** The head commit of the work, or null when there is none */
+  async head(): Promise<string | null> {
+    const head = await git(this.workingDirectory, ['rev-parse', '-q', '--verify', 'HEAD^{commit}']);
+    return head !== null && FACT_FORMS.commit.test(head) ? head : null;
+  }
+
+  /** As `runGit`, in the repository itself and not in a worktree of it */
+  run(args: string[], options?: GitOptions): Promise<GitAnswer> {
+    const folder = this.commonDir ?? '';
+    return runGit(folder, ['--git-dir', folder, ...args], options);
+  }
+
+  /** For what a save cannot do without: what git prints. @throws NotSaved */
+  async need(args: string[], options?: GitOptions): Promise<string> {
+    return withoutLastBreak((await this.needBytes(args, options)).toString('utf-8'));
+  }
+
+  private async needBytes(args: string[], options?: GitOptions): Promise<Buffer> {
+    const { code, output } = await this.run(args, options);
+    if (code !== 0) throw new NotSaved('git_failed');
+    return output;
+  }
+
+  /**
+   * Whether the working directory is still in the worktree it was in. A folder above one
+   * that was removed can be in another worktree, or in another repository
+   */
+  async worktreeStays(): Promise<boolean> {
+    return await git(this.workingDirectory, ['rev-parse', '--absolute-git-dir']) === this.gitDir;
+  }
+
+  /**
+   * The save that the run's ref names, or null when there is none.
+   * @throws NotSaved when it stands for another ref, such as a branch, which a save would
+   *   move, when it names no commit, and when git does not say
+   */
+  async read(): Promise<string | null> {
+    // Its exit code is 1 for a ref that is none of these, and for one that is missing
+    const link = await this.run(['symbolic-ref', '-q', this.name]);
+    if (link.code === 0) throw new NotSaved('ref_not_usable', true);
+    if (link.code !== 1) throw new NotSaved('git_failed', link.code !== null);
+    const named = await this.run(['rev-parse', '-q', '--verify', this.name]);
+    if (named.code === 1) return null;
+    const id = named.output.toString('utf-8').trim();
+    const commit = await this.run(['rev-parse', '-q', '--verify', `${this.name}^{commit}`]);
+    if (named.code !== 0 || commit.code === null) throw new NotSaved('git_failed');
+    if (commit.code !== 0 || commit.output.toString('utf-8').trim() !== id) throw new NotSaved('ref_not_usable', true);
+    return id;
+  }
+
+  /**
+   * What reads the files of a save, by the names they have there. A file that it does not
+   * have is undefined.
+   * @throws NotSaved, as the function it returns does
+   */
+  async open(save: string): Promise<(name: string) => Promise<Buffer | undefined>> {
+    const listed = (await this.need(['ls-tree', '-r', '-z', save])).split('\0').map((line) => line.split('\t'));
+    return async (name) => {
+      const entry = listed.find(([, each]) => each === name)?.[0];
+      return entry === undefined ? undefined : this.needBytes(['cat-file', 'blob', entry.split(' ')[2]], { maxBuffer: MAX_FILE_BYTES });
+    };
+  }
+
+  /**
+   * Ask the remote which save of the run it has. A remote can have several addresses that a
+   * push goes to, and then one that is ahead counts, and after that one that does not answer.
+   */
+  async ask(tip: string | null, deadline: number): Promise<OnRemote | { reason: RunPushReason }> {
+    const place = await this.place();
+    const addresses = await git(place.cwd, [...place.args, 'remote', 'get-url', '--push', '--all', RUN_SAVE_REMOTE]);
+    if (!addresses) return { reason: 'no_remote' };
+    const fetched = await git(place.cwd, [...place.args, 'remote', 'get-url', RUN_SAVE_REMOTE]);
+    let worst: OnRemote | { reason: RunPushReason } = 'same';
+    for (const address of addresses.split('\n')) {
+      // By its name, the remote's own settings count
+      const answer = await this.network(place, ['ls-remote', '--', address === fetched ? RUN_SAVE_REMOTE : address, this.name], deadline, true);
+      if (answer.code !== 0) {
+        worst = { reason: answer.timedOut ? 'push_timeout' : 'push_failed' };
+        continue;
+      }
+      const line = answer.output.toString('utf-8').split('\n').find((each) => each.split('\t')[1] === this.name);
+      const there = await this.compareWithRemote(line?.split('\t')[0], tip);
+      if (there === 'ahead') return there;
+      if (there === undefined) worst = { reason: 'push_failed' };
+      else if (there !== 'same' && typeof worst === 'string') worst = there;
+    }
+    return worst;
+  }
+
+  /** @returns Undefined when git does not say. Only what it does say can make the run another runner's */
+  private async compareWithRemote(there: string | undefined, tip: string | null): Promise<OnRemote | undefined> {
+    if (there === undefined) return 'none';
+    if (there === tip) return 'same';
+    if (!FACT_FORMS.commit.test(there)) return undefined;
+    if (tip === null) return 'ahead';
+    const isHere = await this.run(['cat-file', '-e', there]);
+    if (isHere.code === 1) return 'ahead';
+    if (isHere.code !== 0) return undefined;
+    const isOlder = await this.run(['merge-base', '--is-ancestor', there, tip]);
+    if (isOlder.code === 0) return 'behind';
+    return isOlder.code === 1 ? 'ahead' : undefined;
+  }
+
+  /**
+   * Where git is called for what the remote and the project's hooks are: the worktree, which can
+   * have settings of its own, or the main checkout when the worktree is gone.
+   */
+  async place(): Promise<{ cwd: string; args: string[] }> {
+    if (await this.worktreeStays()) return { cwd: this.workingDirectory, args: [] };
+    const commonDir = this.commonDir ?? '';
+    return { cwd: path.basename(commonDir) === '.git' ? path.dirname(commonDir) : commonDir, args: ['--git-dir', commonDir] };
+  }
+
+  /** A call that talks to the code host */
+  async network(place: { cwd: string; args: string[] }, args: string[], deadline: number, read: boolean): Promise<GitAnswer> {
+    const timeoutMs = deadline - Date.now();
+    const answer = timeoutMs > 0
+      ? await runGit(place.cwd, [...place.args, ...args], { timeoutMs, read })
+      : { code: null, timedOut: true, output: Buffer.alloc(0) };
+    if (answer.timedOut) this.timedOut = true;
+    return answer;
+  }
+}

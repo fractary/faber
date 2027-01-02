@@ -78,12 +78,11 @@ describe('the record of a run from its last save', () => {
 
   /** Every file and every ref, to show that nothing changed */
   const everything = (root = here): unknown[] => {
-    const files = fs.readdirSync(path.join(root), { recursive: true, withFileTypes: true }) as fs.Dirent[];
+    const files = fs.readdirSync(root, { recursive: true, withFileTypes: true });
     const at = (entry: any): string => path.join(entry.parentPath ?? entry.path, entry.name);
     return [
       ...files.filter((entry) => !path.relative(root, at(entry)).startsWith('.git')).map((entry) => [at(entry), entry.isFile() ? fs.readFileSync(at(entry), 'utf-8') : '']),
       git(root, 'for-each-ref'), git(root, 'rev-parse', 'HEAD'), fs.existsSync(remote) && git(remote, 'for-each-ref'),
-      fs.existsSync(path.join(root, '.git', 'faber', 'runs')) && fs.readdirSync(path.join(root, '.git', 'faber', 'runs')).filter((name) => name.endsWith('.lock')),
     ];
   };
 
@@ -97,14 +96,16 @@ describe('the record of a run from its last save', () => {
   };
   const restore = (root = here, options: Partial<RunRestoreOptions> = {}): Promise<RunRestoreOutcome> =>
     restoreRun({ runId, planDir: folder(root), workingDirectory: root, mode: 'local', ...options });
+  const aliveFolder = (root: string): string => path.join(root, '.git', 'faber', 'runs');
   /** A restore that is refused, and changes nothing */
   async function refused(reason: string, options: Partial<RunRestoreOptions> = {}, root = here): Promise<string> {
     const before = everything(root);
     const error = await restore(root, options).then(() => undefined, (thrown: unknown) => thrown);
     expect(error).toMatchObject({ name: 'RunNotStartedError', reason });
     expect(everything(root)).toEqual(before);
-    const alive = path.join(root, '.git', 'faber', 'runs', `${runId}.alive`);
-    expect(fs.existsSync(alive) && JSON.parse(fs.readFileSync(alive, 'utf-8')).pid === process.pid).toBe(false);
+    // Nor is this process left as one that works on the run
+    const left = fs.existsSync(aliveFolder(root)) ? fs.readdirSync(aliveFolder(root)) : [];
+    expect(left.filter((name) => !name.endsWith('.alive') || JSON.parse(fs.readFileSync(path.join(aliveFolder(root), name), 'utf-8')).pid === process.pid)).toEqual([]);
     return (error as Error).message;
   }
   /** A run that failed in its fourth step */
@@ -407,6 +408,21 @@ describe('the record of a run from its last save', () => {
       expect(await execute()).toMatchObject({ run_status: 'completed' });
     });
 
+    it('is replaced and kept also when only its log is left', async () => {
+      await stopped();
+      fs.rmSync(path.join(folder(), names()[1]));
+      for (const [log, reason] of [['other\n', 'copy_differs'], [`${onDisk()[2]}{"event_id":99}\n`, undefined]] as const) {
+        write(2, log);
+        if (reason) await refused(reason);
+        const outcome = await restore(here, { replace: true });
+        expect(outcome).toMatchObject({ restored: 'replaced' });
+        expect(onDisk()).toEqual(inSave());
+        expect(fs.readdirSync(outcome.kept ?? '')).toEqual(['events.jsonl']);
+        expect(fs.readFileSync(path.join(outcome.kept ?? '', 'events.jsonl'), 'utf-8')).toBe(log);
+        fs.rmSync(path.join(folder(), names()[1]));
+      }
+    });
+
     it('is replaced also when it cannot be read, or cannot be kept', async () => {
       await stopped();
       write(1, '{"cut');
@@ -425,8 +441,8 @@ describe('the record of a run from its last save', () => {
       await fetchRuns(other);
       await restore(other);
       // Both go on from the same save, and the other one is first
-      expect(await execute(here, { save: 'local', phasesToRun: ['frame'] })).toMatchObject({ run_status: 'paused' });
       failing = ['four'];
+      expect(await execute(here, { save: 'local' })).toMatchObject({ run_status: 'failed' });
       await execute(other, { save: 'push' });
       failing = [];
       expect(await fetchRuns(here)).toEqual([{ run_id: runId, status: 'kept_differs' }]);

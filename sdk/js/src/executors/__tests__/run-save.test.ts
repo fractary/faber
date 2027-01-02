@@ -20,6 +20,8 @@ import type { WorkflowExecuteOptions, WorkflowExecuteResult } from '../workflow-
 import { ExecutorRegistry } from '../registry.js';
 import type { Executor, ExecutorResult } from '../types.js';
 import { RunStateStore } from '../../state/run-state.js';
+import { fetchRuns } from '../../state/run-fetch.js';
+import { restoreRun } from '../../state/run-restore.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-return */
 
@@ -712,14 +714,9 @@ describe('the saves of a run', () => {
       expect(error).toMatchObject({ reason: 'copy_behind' });
       expect(error?.message).toContain(`older than the last save`);
       expect(error?.message).not.toContain('another runner');
-      expect(error?.message).toContain(`git show ${refOf(runState)}:<file>`);
+      expect(error?.message).toContain(`\`fractary-faber workflow-execute --resume ${runState.runId} --restore\``);
       expect(ran).toEqual(['code', 'test']);
-      for (const file of [runState.statePath, runState.eventsPath]) {
-        const name = path.relative(planDir, file);
-        expect(error?.message).toContain(name);
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, inSave(tip(runState) ?? '', name));
-      }
+      await restoreRun({ runId: runState.runId, planDir, workingDirectory: root, mode: 'local', replace: true });
       expect([runState.statePath, runState.eventsPath].map((file) => fs.readFileSync(file, 'utf-8'))).toEqual(whole);
       expect(await run(resumed(runState))).toMatchObject({ run_status: 'completed' });
     });
@@ -732,13 +729,12 @@ describe('the saves of a run', () => {
       change(refOf(runState));
       const error = await run(resumed(runState), { save: 'push' }).then(() => undefined, (thrown: Error) => thrown);
       expect(error).toMatchObject({ reason: 'remote_ahead' });
-      const fetch = `git fetch origin ${refOf(runState)}:${refOf(runState)}`;
-      expect(error?.message).toContain(`\`${fetch}\``);
+      expect(error?.message).toContain(`\`fractary-faber runs fetch ${runState.runId}\``);
       if (what === 'broken') {
         expect(error?.message).toContain('Delete it');
         fs.rmSync(path.join(root, '.git', refOf(runState)));
       }
-      git(...fetch.split(' ').slice(1));
+      expect(await fetchRuns(root, [runState.runId])).toEqual([{ run_id: runState.runId, status: 'new' }]);
       expect(await run(resumed(runState), { save: 'push' })).toMatchObject({ run_status: 'completed' });
     });
 

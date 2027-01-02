@@ -1,5 +1,5 @@
 /**
- * Runs command - Query FABER run paths
+ * Runs command - Query FABER run paths, and fetch the saves of runs
  *
  * This command provides access to run directory and file paths for scripts and tools.
  * It uses the SDK's centralized path definitions, ensuring consistency across all tools.
@@ -14,6 +14,9 @@
  *
  * Active workflow tracking: .fractary/faber/runs/.active-run-id
  * - Contains the run ID of the currently active workflow in this worktree
+ *
+ * `runs fetch` brings the saves of runs from the code host: the git refs
+ * refs/faber/runs/{run_id} of the remote `origin`
  */
 
 import { Command } from 'commander';
@@ -29,7 +32,11 @@ import {
   getActiveRunIdPath,
   findProjectRoot,
   RELATIVE_PATHS,
+  RunFetchError,
+  fetchRuns,
+  listRemoteRuns,
 } from '@fractary/faber';
+import type { RunFetchStatus, RunListStatus } from '@fractary/faber';
 
 /** Resolve a run path with `resolve`, returning it absolute and relative to the project root */
 function resolveRunPath(resolve: (projectRoot: string) => string): { absolute: string; relative: string } {
@@ -38,9 +45,23 @@ function resolveRunPath(resolve: (projectRoot: string) => string): { absolute: s
   return { absolute, relative: path.relative(projectRoot, absolute).split(path.sep).join('/') };
 }
 
+/** What `runs fetch` says of each run, for a person to read */
+const FETCHED: Record<RunFetchStatus | RunListStatus, string> = {
+  new: 'new here',
+  moved: 'moved forward',
+  same: 'already the same',
+  kept_ahead: 'kept: this machine has saves that the code host lacks',
+  kept_differs: 'kept: this machine has saves that the code host\'s do not continue',
+  kept: 'kept: its ref here names no save, or git did not say how it stands to the code host\'s',
+  not_on_remote: 'not on the code host',
+  not_written: 'not written: git here did not write its ref, or what the code host has is no save',
+  different: 'here, and not the same',
+  not_here: 'not here',
+};
+
 export function createRunsCommand(): Command {
   const runsCmd = new Command('runs')
-    .description('Query FABER run paths');
+    .description('Query FABER run paths, and fetch the saves of runs');
 
   runsCmd
     .command('dir')
@@ -128,6 +149,43 @@ export function createRunsCommand(): Command {
         }
       } catch (error) {
         console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+      }
+    });
+
+  runsCmd
+    .command('fetch')
+    .description('Bring the saves of runs from the remote origin. Nothing here is replaced')
+    .argument('[run_ids...]', 'Run IDs (optional - omit for every run)')
+    .option('--list', 'Only name the runs that the remote has, without a download')
+    .option('--json', 'Output as JSON')
+    .action(async (runIds: string[], options: { list?: boolean; json?: boolean }) => {
+      try {
+        const root = findProjectRoot();
+        const runs: Array<{ run_id: string; status: RunFetchStatus | RunListStatus }> = options.list
+          ? await listRemoteRuns(root, runIds)
+          : await fetchRuns(root, runIds);
+        if (options.json) {
+          console.log(JSON.stringify({ runs }, null, 2));
+        } else if (runs.length === 0) {
+          console.log('The remote origin has no saves of runs');
+        } else {
+          for (const { run_id: runId, status } of runs) {
+            const text = options.list && status === 'same' ? 'here, and the same' : FETCHED[status];
+            console.log(`${runId}: ${text}`);
+            if (status === 'kept_differs') {
+              console.log(`  To take the code host's instead, delete the one here with \`git update-ref --no-deref -d refs/faber/runs/${runId}\`, and fetch the run again`);
+            }
+          }
+        }
+        if (runs.some(({ status }) => status === 'not_written')) process.exit(1);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (options.json) {
+          console.error(JSON.stringify({ status: 'error', error: { code: error instanceof RunFetchError ? error.reason : 'failed', message } }));
+        } else {
+          console.error(`Error: ${message}`);
+        }
         process.exit(1);
       }
     });
