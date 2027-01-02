@@ -1,8 +1,8 @@
 /**
  * @fractary/faber - Agent Session Tests
  *
- * What every session that the runner starts is given, so that it gets nothing of the
- * account that is signed in and leaves no copy of itself, and how the cost that it
+ * What every session that the runner starts is given, so that it gets no connector of
+ * the account that is signed in and leaves no copy of itself, and how the cost that it
  * reports reaches the record. Sessions are those of a fake Agent SDK.
  */
 
