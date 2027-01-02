@@ -144,6 +144,42 @@ describe('the refs of runs', () => {
     expect(rest(here)).toEqual(before);
   });
 
+  it('say so when the remote lacks them and the ref here is no save', async () => {
+    const folder = path.join(here, '.git', PREFIX);
+    fs.mkdirSync(folder, { recursive: true });
+    const contents = ['ref: refs/heads/main\n', 'ref: refs/heads/none\n', 'garbage\n', `${'1'.repeat(40)}\n`];
+    contents.forEach((content, i) => fs.writeFileSync(path.join(folder, id(i + 1)), content));
+    expect(await fetchRuns(here, [1, 2, 3, 4, 5].map(id))).toEqual([
+      ...[1, 2, 3, 4].map((n) => ({ run_id: id(n), status: 'kept' })), { run_id: id(5), status: 'not_on_remote' },
+    ]);
+    // With a run there, each is here and is not the same
+    for (const n of [1, 2, 3, 4, 5]) save(there, id(n));
+    push(there, ...[1, 2, 3, 4, 5].map(id));
+    expect((await listRemoteRuns(here)).map((each) => each.status)).toEqual(['different', 'different', 'different', 'different', 'not_here']);
+    expect(contents.map((_content, i) => fs.readFileSync(path.join(folder, id(i + 1)), 'utf-8'))).toEqual(contents);
+  });
+
+  it('come also when the remote cannot give one of them, which says so', async () => {
+    for (const n of [1, 2, 3]) save(there, id(n), `plan ${n}`);
+    push(there, ...[1, 2, 3].map(id));
+    git(remote, 'repack', '-adq');
+    const broken = git(remote, 'rev-parse', `${PREFIX}${id(2)}^{tree}`);
+    for (const name of fs.readdirSync(path.join(remote, 'objects', 'pack'))) {
+      const file = path.join(remote, 'objects', 'pack', name);
+      if (!name.endsWith('.pack')) continue;
+      const content = fs.readFileSync(file);
+      for (const other of fs.readdirSync(path.dirname(file))) fs.rmSync(path.join(path.dirname(file), other), { force: true });
+      execFileSync('git', ['unpack-objects', '-q'], { cwd: remote, input: content });
+    }
+    fs.rmSync(path.join(remote, 'objects', broken.slice(0, 2), broken.slice(2)), { force: true });
+    const before = rest(here);
+    const expected = [{ run_id: id(1), status: 'new' }, { run_id: id(2), status: 'not_fetched' }, { run_id: id(3), status: 'new' }];
+    expect(await fetchRuns(here)).toEqual(expected);
+    expect([1, 2, 3].map((n) => ref(here, id(n)))).toEqual([ref(remote, id(1)), '', ref(remote, id(3))]);
+    expect(rest(here)).toEqual(before);
+    expect((await fetchRuns(here)).map((each) => each.status)).toEqual(['same', 'not_fetched', 'same']);
+  });
+
   it('are not written when git here refuses, or when the remote names something that is no save', async () => {
     save(there, id(1));
     push(there, id(1));
@@ -227,13 +263,16 @@ describe('the refs of runs', () => {
     }
   });
 
-  it.each([['listing', 1], ['download', 2]])('do not hold the command when the remote hangs in the %s, and leave no process behind', async (_label, call) => {
-    save(there, id(1));
-    push(there, id(1));
+  it.each([['listing', 1], ['download', 2], ['download of one of them', 3]])('do not hold the command when the remote hangs in the %s, and leave no process behind', async (_label, call) => {
+    for (const n of [1, 2]) save(there, id(n));
+    push(there, id(1), id(2));
     git(here, 'config', 'remote.origin.uploadpack',
-      `echo $$ >> '${dir}/pids'; [ $(wc -l < '${dir}/pids') -ge ${call} ] && exec sleep 60; git-upload-pack`);
+      `echo $$ >> '${dir}/pids'; [ $(wc -l < '${dir}/pids') -ge ${call} ] && exec sleep 60; [ ${call} = 3 ] && [ $(wc -l < '${dir}/pids') = 2 ] && exit 1; git-upload-pack`);
     const started = Date.now();
-    expect(await thrown(fetchRuns(here, [], { timeoutMs: 1_500 }))).toMatchObject({ reason: 'remote_timeout' });
+    const fetched = fetchRuns(here, [], { timeoutMs: 1_500 });
+    if (call === 1) expect(await thrown(fetched)).toMatchObject({ reason: 'remote_timeout' });
+    // The remote did answer: each run says for itself that it is not here
+    else expect(await fetched).toEqual([1, 2].map((n) => ({ run_id: id(n), status: 'not_fetched' })));
     expect(Date.now() - started).toBeLessThan(15_000);
     expect(ref(here, id(1))).toBe('');
     const pid = Number(fs.readFileSync(path.join(dir, 'pids'), 'utf-8').trim().split('\n').at(-1));

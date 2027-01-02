@@ -111,7 +111,7 @@ describe('the record of a run from its last save', () => {
   /** A run that failed in its fourth step */
   async function stopped(root = here, options: Partial<WorkflowExecuteOptions> = {}): Promise<void> {
     fs.mkdirSync(folder(root), { recursive: true });
-    fs.writeFileSync(path.join(folder(root), 'plan.json'), `{"id":"${PLAN}"}\n`);
+    fs.writeFileSync(path.join(folder(root), 'plan.json'), `${JSON.stringify({ id: PLAN, workflow: { id: 'default', ...workflow } })}\n`);
     runId = RunStateStore.create(folder(root), { planId: PLAN, workId: '7', workflowId: 'default', phases: workflow.phases }).runId;
     failing = ['four'];
     expect(await execute(root, options)).toMatchObject({ run_status: 'failed' });
@@ -123,18 +123,19 @@ describe('the record of a run from its last save', () => {
     return root;
   };
   const removeRecord = (root = here): void => fs.rmSync(path.join(root, RUNS), { recursive: true });
-  /** Put a save with another state in the place of the run's last one */
-  function changeSave(change: (saved: any) => unknown, root = here, leave: string[] = []): void {
+  const blob = (input: string, root = here): string => execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: root, input, encoding: 'utf-8' }).trim();
+  const tree = (input: string, root = here): string => execFileSync('git', ['mktree', '--missing'], { cwd: root, input, encoding: 'utf-8' }).trim();
+  /** Put a save with another state in the place of the run's last one. Other entries of its tree are given as git lists them */
+  function changeSave(change: (saved: any) => unknown, root = here, leave: string[] = [], other: Partial<Record<'plan' | 'state' | 'log' | 'folder', string>> = {}): void {
     const [plan, saved, log] = inSave(root);
-    const blob = (input: string): string => execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: root, input, encoding: 'utf-8' }).trim();
-    const tree = (input: string): string => execFileSync('git', ['mktree'], { cwd: root, input, encoding: 'utf-8' }).trim();
     const entries = {
-      plan: `100644 blob ${blob(plan)}\tplan.json\n`,
-      state: `100644 blob ${blob(JSON.stringify(change(JSON.parse(saved))))}\tstate-${suffix()}.json\n`,
-      log: `040000 tree ${tree(`100644 blob ${blob(log)}\tevents.jsonl\n`)}\t${suffix()}\n`,
+      plan: other.plan ?? `100644 blob ${blob(plan, root)}`,
+      state: other.state ?? `100644 blob ${blob(JSON.stringify(change(JSON.parse(saved))), root)}`,
+      log: other.folder ?? `040000 tree ${tree(`${other.log ?? `100644 blob ${blob(log, root)}`}\tevents.jsonl\n`, root)}`,
     };
-    const all = Object.entries(entries).filter(([name]) => !leave.includes(name)).map(([, entry]) => entry).join('');
-    git(root, 'update-ref', refName(), git(root, ...as, 'commit-tree', tree(all), '-p', tip(root), '-m', 'x'));
+    const at = { plan: 'plan.json', state: `state-${suffix()}.json`, log: suffix() };
+    const all = (['plan', 'state', 'log'] as const).filter((name) => !leave.includes(name)).map((name) => `${entries[name]}\t${at[name]}\n`).join('');
+    git(root, 'update-ref', refName(), git(root, ...as, 'commit-tree', tree(all, root), '-p', tip(root), '-m', 'x'));
   }
 
   beforeEach(() => {
@@ -264,6 +265,29 @@ describe('the record of a run from its last save', () => {
       expect(await refused('save_not_usable')).toContain('Delete it');
     });
 
+    it.each<[string, () => Parameters<typeof changeSave>]>([
+      ['whose state is a link', (): any => [(saved: any): unknown => saved, here, [], { state: `120000 blob ${blob(inSave()[1])}` }]],
+      ['whose plan is a link', (): any => [(saved: any): unknown => saved, here, [], { plan: `120000 blob ${blob(inSave()[0])}` }]],
+      ['whose log is a link', (): any => [(saved: any): unknown => saved, here, [], { log: `120000 blob ${blob(inSave()[2])}` }]],
+      ['whose state is a submodule', (): any => [(saved: any): unknown => saved, here, [], { state: `160000 commit ${tip()}` }]],
+      ['whose log folder is a submodule', (): any => [(saved: any): unknown => saved, here, [], { folder: `160000 commit ${tip()}` }]],
+      ['whose log folder is a file', (): any => [(saved: any): unknown => saved, here, [], { folder: `100644 blob ${blob('x')}` }]],
+      ...(['not json', 'null', '[]', '{}', `{"id":"${PLAN}"}`, `{"id":"${PLAN}","workflow":{"phases":[]}}`, `{"id":"${PLAN}","workflow":{"phases":{"build":{"enabled":true}}}}`,
+        JSON.stringify({ id: 'acme-widgets-8', workflow })]).map((plan): [string, () => any] =>
+        [`whose plan is ${plan.slice(0, 60)}`, (): any => [(saved: any): unknown => saved, here, [], { plan: `100644 blob ${blob(plan)}` }]]),
+      ['whose state is of another plan', (): any => [(saved: any): unknown => ({ ...saved, plan_id: 'acme-widgets-8' })]],
+      ['whose state has a run ID and phases only', (): any => [({ run_id, phases }: any): unknown => ({ run_id, phases })]],
+      ['whose state has no list of completed steps', (): any => [(saved: any): unknown => ({ ...saved, steps_completed: undefined })]],
+      ['whose state has an unknown status', (): any => [(saved: any): unknown => ({ ...saved, status: 'x' })]],
+      ['whose state has a list of phases', (): any => [(saved: any): unknown => ({ ...saved, phases: [] })]],
+      ['whose state has a phase without steps', (): any => [(saved: any): unknown => ({ ...saved, phases: { ...saved.phases, build: { status: 'failed', steps: null } } })]],
+    ])('is refused before anything is written from a save %s', async (_label, other) => {
+      await stopped();
+      removeRecord();
+      changeSave(...other());
+      for (const options of [{}, { replace: true }, { dryRun: true }]) await refused('save_not_usable', options);
+    });
+
     it('is refused when its caller does not want to go on from that state', async () => {
       await stopped();
       removeRecord();
@@ -311,8 +335,57 @@ describe('the record of a run from its last save', () => {
       await refused('not_written');
       expect(fs.readdirSync(path.join(dir, 'outside'))).toEqual([]);
       removeRecord();
+      fs.mkdirSync(path.join(here, RUNS), { recursive: true });
+      fs.symlinkSync(path.join(dir, 'outside'), folder());
+      for (const replace of [false, true]) await refused('not_written', { replace });
+      expect(fs.readdirSync(path.join(dir, 'outside'))).toEqual([]);
+      removeRecord();
       fs.writeFileSync(path.join(here, '.fractary', 'faber', 'runs'), 'a file');
       await refused('not_written');
+    });
+
+    it('is not written beside one that another worktree has, unless the folder was asked for', async () => {
+      const linked = path.join(dir, 'linked tree');
+      git(here, 'worktree', 'add', '-q', '-b', 'feature/7', linked);
+      await stopped(linked);
+      for (const options of [{}, { replace: true }, { dryRun: true }]) {
+        const message = await refused('record_elsewhere', { checkWorktrees: true, ...options });
+        expect(message).toContain(linked);
+        expect(message).toContain(`workflow-execute '${path.join(folder(linked), 'plan.json')}' --resume ${runId}`);
+      }
+      // There, it is the one that is here
+      expect(await restore(linked, { checkWorktrees: true })).toEqual({ unsaved: 0 });
+      fs.rmSync(path.join(folder(linked), names()[1]));
+      expect(await restore(linked, { checkWorktrees: true })).toMatchObject({ restored: 'missing' });
+      expect(await restore(here)).toMatchObject({ restored: 'missing' });
+    });
+
+    it('is written when only its plan is not here, and the rest stays', async () => {
+      await stopped();
+      const plan = path.join(folder(), 'plan.json');
+      const [text, , log] = onDisk();
+      for (const more of ['', '{"event_id":99}\n']) {
+        write(2, `${log}${more}`);
+        const before = onDisk().slice(1);
+        for (const options of more ? [{}] : [{}, { replace: true }]) {
+          fs.rmSync(plan);
+          expect(await restore(here, { ...options, dryRun: true })).toEqual({ restored: 'plan', unsaved: 0, plan: text });
+          expect(fs.existsSync(plan)).toBe(false);
+          expect(await restore(here, options)).toEqual({ restored: 'plan', unsaved: 0 });
+          expect(onDisk()).toEqual([text, ...before]);
+        }
+      }
+      // What a record with its plan is refused for, it is refused for now
+      fs.rmSync(plan);
+      write(2, 'other\n');
+      await refused('copy_differs');
+      write(2, '');
+      write(1, JSON.stringify({ ...stateHere(), updated_at: '2999-01-01T00:00:00.000Z' }));
+      await refused('copy_behind');
+      write(1, JSON.stringify({ ...stateHere(), error_code: 'other_runner' }));
+      await refused('copy_refused');
+      git(here, 'update-ref', '-d', refName());
+      await refused('no_record');
     });
 
     it('is as before when a write fails midway', async () => {
@@ -354,10 +427,13 @@ describe('the record of a run from its last save', () => {
         (): void => write(1, JSON.stringify({ ...stateHere(), updated_at: '2020-01-01T00:00:00.000Z' })),
         (): void => fs.rmSync(path.join(folder(), names()[1])),
       ]) {
+        write(1, saved ?? '');
         write(2, longer);
         change();
-        await restore();
-        expect(onDisk().slice(1)).toEqual([saved, longer]);
+        const before = onDisk()[1];
+        // No clock makes a record older that has lines the save lacks
+        expect(await restore()).toEqual(before === null ? { restored: 'missing', unsaved: 0 } : { unsaved: 0 });
+        expect(onDisk().slice(1)).toEqual([before ?? saved, longer]);
       }
     });
 
@@ -423,16 +499,33 @@ describe('the record of a run from its last save', () => {
       }
     });
 
-    it('is replaced also when it cannot be read, or cannot be kept', async () => {
+    it.each(['{"cut', '', 'null', '[]', '{}'])('is refused when its state is %j, and is replaced and kept when that is asked for', async (state) => {
       await stopped();
-      write(1, '{"cut');
-      expect(await restore()).toEqual({ unsaved: 0 });
+      write(1, state);
+      expect(await refused('record_not_readable')).toContain(`--resume ${runId} --restore`);
       expect(await restore(here, { replace: true })).toMatchObject({ restored: 'replaced', kept: expect.any(String) });
-      fs.rmSync(path.join(folder(), suffix(), 'detail'), { recursive: true });
-      fs.writeFileSync(path.join(folder(), suffix(), 'detail'), 'a file');
-      write(2, 'other');
-      expect(await restore(here, { replace: true })).toEqual({ restored: 'replaced', unsaved: 0, kept: null });
       expect(onDisk()).toEqual(inSave());
+    });
+
+    it.each<[string, (detail: string) => void]>([
+      ['the detail folder is a file', (detail): void => {
+        fs.rmSync(detail, { recursive: true });
+        fs.writeFileSync(detail, 'a file');
+      }],
+      ['the detail folder is a link', (detail): void => {
+        fs.rmSync(detail, { recursive: true });
+        fs.symlinkSync(dir, detail);
+      }],
+      ['there is a file in the place of its folder', (detail): void => fs.writeFileSync(path.join(detail, 'replaced'), 'a file')],
+    ])('is not replaced when it cannot be kept, because %s', async (_label, change) => {
+      await stopped();
+      write(2, `${onDisk()[2]}{"event_id":99}\n`);
+      change(path.join(folder(), suffix(), 'detail'));
+      const before = onDisk();
+      const error = await restore(here, { replace: true }).then(() => undefined, (thrown: unknown) => thrown as Error);
+      expect(error).toMatchObject({ name: 'RunNotStartedError', reason: 'not_written', message: expect.stringContaining('could not be kept') });
+      expect(onDisk()).toEqual(before);
+      expect(fs.readdirSync(path.join(folder(), suffix())).sort()).toEqual(['detail', 'events.jsonl']);
     });
 
     it('and has refused saves on its own ref goes on once that ref is deleted and fetched', async () => {

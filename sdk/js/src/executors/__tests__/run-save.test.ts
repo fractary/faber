@@ -687,17 +687,19 @@ describe('the saves of a run', () => {
       expect(await run(resumed(runState, copy), { save, workingDirectory: linked })).toMatchObject({ run_status: 'completed' });
     });
 
-    it.each<[string, (log: string) => string]>([
+    it.each<[string, (log: string) => string, string?]>([
       ['has the line breaks of another system', (log): string => log.replace(/\n/g, '\r\n')],
       ['lost the line break at its end', (log): string => log.trimEnd()],
       ['has both', (log): string => log.trimEnd().replace(/\n/g, '\r\n')],
       ['has more lines', (log): string => `${log}{"event_id":99}\n{"cut`],
-    ])('do not keep a log from going on that %s', async (_label, change) => {
+      // The clock of this machine can be behind
+      ['has more lines and an older state beside it', (log): string => `${log}{"event_id":99}\n{"cut`, '2020-01-01T00:00:00.000Z'],
+    ])('do not keep a log from going on that %s', async (_label, change, clock = '') => {
       const runState = await stopped('push');
       fs.writeFileSync(runState.eventsPath, change(fs.readFileSync(runState.eventsPath, 'utf-8')));
       // Written again with other spaces and another order, the state is still the same
       const { updated_at: time, ...rest } = saved(runState);
-      fs.writeFileSync(runState.statePath, JSON.stringify({ updated_at: time, ...rest }));
+      fs.writeFileSync(runState.statePath, JSON.stringify({ updated_at: clock || time, ...rest }));
       expect(await run(resumed(runState), { save: 'push' })).toMatchObject({ run_status: 'completed' });
       expect(inSave(tip(runState, remote) ?? '', `${suffixOf(runState)}/events.jsonl`)).toBe(fs.readFileSync(runState.eventsPath, 'utf-8'));
     });
@@ -714,7 +716,8 @@ describe('the saves of a run', () => {
       expect(error).toMatchObject({ reason: 'copy_behind' });
       expect(error?.message).toContain(`older than the last save`);
       expect(error?.message).not.toContain('another runner');
-      expect(error?.message).toContain(`\`fractary-faber workflow-execute --resume ${runState.runId} --restore\``);
+      // The ID alone does not lead to this folder from where the test runs
+      expect(error?.message).toContain(`\`fractary-faber workflow-execute ${path.join(planDir, 'plan.json')} --resume ${runState.runId} --restore\``);
       expect(ran).toEqual(['code', 'test']);
       await restoreRun({ runId: runState.runId, planDir, workingDirectory: root, mode: 'local', replace: true });
       expect([runState.statePath, runState.eventsPath].map((file) => fs.readFileSync(file, 'utf-8'))).toEqual(whole);
