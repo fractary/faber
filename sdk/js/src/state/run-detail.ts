@@ -226,15 +226,23 @@ export class RunDetail {
    * @returns The folder's absolute path, or undefined when not all of them were written
    */
   keepReplaced(files: Array<{ name: string; content: Buffer }>): string | undefined {
+    let replaced: string | undefined;
     try {
       const parent = path.join(this.dir, REPLACED_DIR);
       const numbers = statusOf(parent) ? fs.readdirSync(parent).map(Number).filter(Number.isSafeInteger) : [];
       const folder = path.join(REPLACED_DIR, String(Math.max(0, ...numbers) + 1));
-      const written = files.map(({ name, content }) => this.write(folder, name, content, 'What a restore replaced is not kept'));
-      return written.every((file) => file !== undefined) ? path.join(this.dir, folder) : undefined;
+      replaced = path.join(this.dir, folder);
+      if (files.every(({ name, content }) => this.write(folder, name, content, 'What a restore replaced is not kept') !== undefined)) return replaced;
     } catch {
-      return undefined;
+      // As when one of them was not written
     }
+    try {
+      // Half of a record would look like one that was replaced
+      if (replaced !== undefined) fs.rmSync(replaced, { recursive: true, force: true });
+    } catch {
+      // It stays, in a folder that git ignores
+    }
+    return undefined;
   }
 
   /**

@@ -8,10 +8,10 @@
  *
  * What git prints is not read but for the listing of the remote. The download names no
  * ref to write, so that no setting of the project for its own fetches can write one.
- * Each ref is then moved by itself, from the save it was seen at.
+ * When the download of all runs fails, each is downloaded by itself: one that is damaged
+ * does not hold the others up. Each ref is moved by itself, from the save it was seen at.
  */
 
-import type { GitOptions } from './run-git.js';
 import { git, runGit } from './run-git.js';
 import { ASK_TIMEOUT_MS, PUSH_TIMEOUT_MS, RUN_REF_PREFIX, RUN_SAVE_REMOTE, NotSaved, RunRef, canNameRef, saverEnvironment } from './run-ref.js';
 import { FACT_FORMS } from './run-facts.js';
@@ -35,7 +35,9 @@ export type RunFetchStatus =
   /** The remote has no such run, and neither has this repository */
   | 'not_on_remote'
   /** Git here did not write it, or what the remote has under the name is no save */
-  | 'not_written';
+  | 'not_written'
+  /** The remote has it, and its download failed or did not end in time */
+  | 'not_fetched';
 
 /** How the remote's ref of a run stands to the one here */
 export type RunListStatus = 'same' | 'different' | 'not_here' | 'not_on_remote';
@@ -51,7 +53,7 @@ export interface ListedRun {
 }
 
 export interface RunFetchOptions {
-  /** Longest that each of the two calls to the remote may take, in milliseconds (default 30000 for the listing, 120000 for the download) */
+  /** Longest that the listing may take, and then that all downloads together may, in milliseconds (default 30000 and 120000) */
   timeoutMs?: number;
 }
 
@@ -81,13 +83,6 @@ function runOf(ref: string | undefined): string | undefined {
   return canNameRef(runId) ? runId : undefined;
 }
 
-/** What git prints for a call to the remote. @throws RunFetchError */
-async function askRemote(cwd: string, args: string[], options: GitOptions): Promise<string> {
-  const { code, timedOut, output } = await runGit(cwd, args, options);
-  if (code !== 0) throw problem(timedOut ? 'remote_timeout' : 'remote_failed');
-  return output.toString('utf-8');
-}
-
 /** The newest save of each run on the remote, without a download. @throws RunFetchError */
 async function listRemote(cwd: string, runIds: string[], options: RunFetchOptions): Promise<Map<string, string>> {
   const bad = runIds.find((runId) => !canNameRef(runId));
@@ -95,10 +90,11 @@ async function listRemote(cwd: string, runIds: string[], options: RunFetchOption
   if (await git(cwd, ['rev-parse', '--git-dir']) === null) throw problem('no_repository');
   // Without the remote, git would take the name for a folder
   if (await git(cwd, ['remote', 'get-url', RUN_SAVE_REMOTE]) === null) throw problem('no_remote');
-  const listing = await askRemote(cwd, ['ls-remote', '--refs', '--', RUN_SAVE_REMOTE, `${RUN_REF_PREFIX}*`],
+  const listing = await runGit(cwd, ['ls-remote', '--refs', '--', RUN_SAVE_REMOTE, `${RUN_REF_PREFIX}*`],
     { timeoutMs: options.timeoutMs ?? ASK_TIMEOUT_MS, maxBuffer: MAX_LISTING_BYTES });
+  if (listing.code !== 0) throw problem(listing.timedOut ? 'remote_timeout' : 'remote_failed');
   const there = new Map<string, string>();
-  for (const line of listing.split('\n')) {
+  for (const line of listing.output.toString('utf-8').split('\n')) {
     const [save, ref] = line.split('\t');
     const runId = runOf(ref);
     if (runId !== undefined && FACT_FORMS.commit.test(save)) there.set(runId, save);
@@ -118,6 +114,21 @@ async function listHere(cwd: string): Promise<Map<string, string | undefined>> {
   return here;
 }
 
+/** What gives the refs of runs in the repository of a directory, which is looked for once. @throws RunFetchError */
+function refsIn(workingDirectory: string): (runId: string) => Promise<RunRef> {
+  let repo: RunRef | undefined;
+  return async (runId) => {
+    if (repo) return repo.of(runId);
+    const first = new RunRef(runId, workingDirectory);
+    try {
+      await first.find();
+    } catch {
+      throw problem('no_repository');
+    }
+    return (repo = first);
+  };
+}
+
 /** The runs that are asked for, each once: those that are named, or all that the remote has */
 function chosen(there: Map<string, string>, runIds: string[]): string[] {
   return runIds.length > 0 ? [...new Set(runIds)] : [...there.keys()].sort();
@@ -132,12 +143,17 @@ function chosen(there: Map<string, string>, runIds: string[]): string[] {
 export async function listRemoteRuns(workingDirectory: string, runIds: string[] = [], options: RunFetchOptions = {}): Promise<ListedRun[]> {
   const there = await listRemote(workingDirectory, runIds, options);
   const here = await listHere(workingDirectory);
-  return chosen(there, runIds).map((runId) => {
+  const refOf = refsIn(workingDirectory);
+  const runs: ListedRun[] = [];
+  for (const runId of chosen(there, runIds)) {
     const save = there.get(runId);
-    if (save === undefined) return { run_id: runId, status: 'not_on_remote' };
-    if (!here.has(runId)) return { run_id: runId, status: 'not_here' };
-    return { run_id: runId, status: here.get(runId) === save ? 'same' : 'different' };
-  });
+    let status: RunListStatus;
+    if (save === undefined) status = 'not_on_remote';
+    else if (here.has(runId)) status = here.get(runId) === save ? 'same' : 'different';
+    else status = (await refOf(runId)).hasFile ? 'different' : 'not_here';
+    runs.push({ run_id: runId, status });
+  }
+  return runs;
 }
 
 /** How two saves that are both here stand to each other. Undefined when git does not say, as for one that is not here */
@@ -187,40 +203,43 @@ async function moveRef(ref: RunRef, there: string): Promise<RunFetchStatus> {
   return 'kept';
 }
 
+/** Download the saves of runs, with the work they stand on. No ref is written. @returns Whether all of them are here */
+async function download(cwd: string, refs: RunRef[], timeoutMs: number): Promise<boolean> {
+  if (timeoutMs <= 0) return false;
+  // No place to write to, neither here nor in the project's settings, and every file of the saves,
+  // also in a clone that leaves files out. What is downloaded stays when nothing names it yet
+  const { code } = await runGit(cwd, [
+    '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', `remote.${RUN_SAVE_REMOTE}.followRemoteHEAD=never`,
+    'fetch', '--quiet', '--no-tags', '--no-prune', '--no-write-fetch-head', '--recurse-submodules=no', '--no-filter', '--refmap=', '--stdin', RUN_SAVE_REMOTE,
+  ], { input: refs.map((ref) => `${ref.name}\n`).join(''), timeoutMs });
+  return code === 0;
+}
+
 /**
  * Bring the refs of runs from the remote `origin`, each with its saves and the work they
  * stand on.
  * @param runIds - Only these. All when there are none
  * @returns What became of each
- * @throws RunFetchError when the remote did not answer. No ref is changed then
+ * @throws RunFetchError when the remote's runs are not known. No ref is changed then
  */
 export async function fetchRuns(workingDirectory: string, runIds: string[] = [], options: RunFetchOptions = {}): Promise<FetchedRun[]> {
   const there = await listRemote(workingDirectory, runIds, options);
   const here = await listHere(workingDirectory);
   const statuses = new Map<string, RunFetchStatus>();
   const wanted: Array<{ ref: RunRef; save: string }> = [];
-  let repo: RunRef | undefined;
-  const findRef = async (runId: string): Promise<RunRef> => {
-    if (repo) return repo.of(runId);
-    const first = new RunRef(runId, workingDirectory);
-    try {
-      await first.find();
-    } catch {
-      throw problem('no_repository');
-    }
-    return (repo = first);
-  };
+  const refOf = refsIn(workingDirectory);
   for (const runId of chosen(there, runIds)) {
     const save = there.get(runId);
     if (save === undefined) {
-      statuses.set(runId, here.has(runId) ? 'kept_ahead' : 'not_on_remote');
+      const own = await readHere(await refOf(runId));
+      statuses.set(runId, own === undefined ? 'kept' : own === null ? 'not_on_remote' : 'kept_ahead');
       continue;
     }
     if (here.get(runId) === save) {
       statuses.set(runId, 'same');
       continue;
     }
-    const ref = await findRef(runId);
+    const ref = await refOf(runId);
     const own = await readHere(ref);
     if (own === undefined) statuses.set(runId, 'kept');
     else if (own !== null && await relation(ref, own, save) === 'newer') statuses.set(runId, 'kept_ahead');
@@ -228,14 +247,11 @@ export async function fetchRuns(workingDirectory: string, runIds: string[] = [],
     // Its place among the others
     if (!statuses.has(runId)) statuses.set(runId, 'not_written');
   }
-  if (wanted.length > 0) {
-    // No place to write to, neither here nor in the project's settings, and every file of the saves,
-    // also in a clone that leaves files out. What is downloaded stays when nothing names it yet
-    await askRemote(workingDirectory, [
-      '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', `remote.${RUN_SAVE_REMOTE}.followRemoteHEAD=never`,
-      'fetch', '--quiet', '--no-tags', '--no-prune', '--no-write-fetch-head', '--recurse-submodules=no', '--no-filter', '--refmap=', '--stdin', RUN_SAVE_REMOTE,
-    ], { input: wanted.map(({ ref }) => `${ref.name}\n`).join(''), timeoutMs: options.timeoutMs ?? PUSH_TIMEOUT_MS });
-    for (const { ref, save } of wanted) statuses.set(ref.runId, await moveRef(ref, save));
+  const deadline = Date.now() + (options.timeoutMs ?? PUSH_TIMEOUT_MS);
+  const isHere = wanted.length > 0 && await download(workingDirectory, wanted.map(({ ref }) => ref), deadline - Date.now());
+  for (const { ref, save } of wanted) {
+    const isFetched = isHere || await download(workingDirectory, [ref], deadline - Date.now());
+    statuses.set(ref.runId, isFetched ? await moveRef(ref, save) : 'not_fetched');
   }
   return [...statuses].map(([runId, status]) => ({ run_id: runId, status }));
 }

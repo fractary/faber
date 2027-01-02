@@ -343,10 +343,13 @@ export class WorkflowExecutor {
     options: WorkflowExecuteOptions,
   ): Promise<WorkflowExecuteResult> {
     const { runState, save: mode } = options;
-    if (runState?.state.error_code === 'other_runner') throw copyRefused(runState.runId);
+    if (runState?.state.error_code === 'other_runner') {
+      throw copyRefused(runState.runId, options.planPath ?? path.join(path.dirname(runState.statePath), 'plan.json'));
+    }
     const saver = runState && mode && new RunSaver(runState, {
       mode,
       workingDirectory: options.workingDirectory || process.cwd(),
+      planPath: options.planPath,
       pushTimeoutMs: options.savePushTimeoutMs,
     });
     try {

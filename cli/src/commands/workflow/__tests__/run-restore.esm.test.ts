@@ -445,7 +445,7 @@ describe('a run on another machine', () => {
     function killedRestore(root: string, runId: string, replace: boolean, at: number) {
       const hook = path.join(dir, 'kill.cjs');
       fs.writeFileSync(hook, `const fs = require('fs'); const rename = fs.renameSync; let n = 0;
-        fs.renameSync = (from, to) => { if (/(plan|state-[^/]*)\.json$|events\.jsonl$/.test(to) && ++n === ${at}) process.kill(process.pid, 'SIGKILL'); return rename(from, to); };`);
+        fs.renameSync = (from, to) => { if (/(plan|state-[^/]*)\\.json$|events\\.jsonl$/.test(to) && ++n === ${at}) process.kill(process.pid, 'SIGKILL'); return rename(from, to); };`);
       const script = `import { restoreRun } from ${JSON.stringify(pathToFileURL(SDK).href)};
         await restoreRun(${JSON.stringify({ runId, planDir: folder(root), workingDirectory: root, mode: 'local', replace })});`;
       return spawnSync(process.execPath, ['--require', hook, '--input-type=module', '-e', script], { encoding: 'utf-8' }).signal;

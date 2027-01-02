@@ -9,7 +9,7 @@
  * fractary-faber-workflow-run skill, not the CLI.
  */
 
-import { existsSync, readFileSync, realpathSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import os from 'os';
 import { Command } from 'commander';
 import chalk from 'chalk';
@@ -26,6 +26,7 @@ import {
   WorkflowExecutor,
   toExecutorWorkflow,
   PLAN_ID_PATTERN,
+  RUN_PHASES,
   STEP_ID_FORM,
   WORKFLOW_ID_FORM,
   findInvalidStepIds,
@@ -41,9 +42,10 @@ import {
   readDetailArchive,
   readRunSave,
   restoreRun,
+  resumeCommand,
   RunNotStartedError,
 } from '@fractary/faber';
-import type { RunDetailArchiveOutcome, RunRestoreOutcome, RunSaveErrorCode, RunState } from '@fractary/faber';
+import type { RunDetailArchiveOutcome, RunRestoreOutcome, RunSaveErrorCode, RunState, SavedPlan } from '@fractary/faber';
 import { parsePositiveInteger } from '../../utils/validation.js';
 import { getCliVersion } from '../../lib/version.js';
 
@@ -727,13 +729,22 @@ export function createWorkflowExecuteCommand(): Command {
       json?: boolean;
     }) => {
       let runState: RunStateStore | undefined;
-      /** The command that goes on with this run. It has the plan's path when the run ID alone would not lead there */
-      let resumeCommand = 'fractary-faber workflow-execute';
+      /** The plan's path as a hint has it: as it was typed, when the plan is there */
+      let planForHint = planPath ?? '';
       try {
         if (options.restore && !options.resume) {
           throw new Error('--restore needs --resume <run-id>: the run whose record here is replaced with its last save');
         }
+        // An approval is given for the step a run stopped before, after the
+        // person has seen where the run is: it needs --resume of that run
+        if (options.approve && !options.resume) {
+          throw new Error('--approve needs --resume <run-id>: approve the step a run is waiting on');
+        }
+        // What is wrong with the arguments is said before a record is written, or a run has one
+        const phasesToRun = options.phase?.split(',').map((p: string) => p.trim()) ?? null;
+        assertArguments(options.harness, phasesToRun);
         const resolvedPath = findPlanPath(planPath, options.resume);
+        if (planPath === undefined || path.resolve(planPath) !== resolvedPath) planForHint = resolvedPath;
         // Runs are stored next to the plan: .fractary/faber/runs/{plan_id}/
         const planDir = path.dirname(resolvedPath);
         // Steps run in the root the plan belongs to: the worktree, or the project
@@ -746,22 +757,39 @@ export function createWorkflowExecuteCommand(): Command {
         if (options.resume) {
           // Before anything is written into the folder of this plan
           if (plan) assertRunOfPlan(options.resume, plan.id || path.basename(planDir));
-          if (!plan || !options.dryRun) {
+          assertStepOfPlan(options.step, plan);
+          if (!plan || !options.dryRun || options.restore) {
             const restored = await restoreRun({
               runId: options.resume,
               planDir,
+              planPath: resolvedPath,
+              // A record in another worktree is the one that is meant, when no place was named
+              checkWorktrees: planPath === undefined,
               workingDirectory,
               mode: options.dryRun ? 'local' : readRunSave(workingDirectory).mode,
               replace: options.restore,
               dryRun: options.dryRun,
-              check: options.dryRun ? undefined : (state: RunState) => assertResumable(state, options.approve),
+              check: (state: RunState, savedPlan: SavedPlan | undefined) => {
+                assertStepOfPlan(options.step, savedPlan);
+                if (!options.dryRun) assertResumable(state, options.approve, { mayBeComplete: options.restore, isSaved: true });
+              },
             });
-            for (const line of options.dryRun ? [] : restoreText(restored)) {
+            for (const line of restoreText(restored, planDir, options.dryRun)) {
               // With --json, stdout holds the result only
               (options.json ? console.error : console.log)(chalk.yellow(line));
             }
             plan ??= restored.plan === undefined ? readPlan() : JSON.parse(restored.plan);
           }
+          if (options.restore && !options.dryRun) {
+            const { state, statePath } = RunStateStore.load(planDir, options.resume);
+            assertResumable(state, options.approve, { mayBeComplete: true });
+            if (state.status === 'completed') {
+              reportComplete(state, statePath, options.json);
+              return;
+            }
+          }
+        } else {
+          assertStepOfPlan(options.step, plan);
         }
 
         if (!plan.workflow?.phases) {
@@ -780,15 +808,11 @@ export function createWorkflowExecuteCommand(): Command {
         // Create workflow executor
         const executor = new WorkflowExecutor(registry);
 
-        // Parse options
-        const phasesToRun = options.phase?.split(',').map((p: string) => p.trim()) ?? null;
-
         // Extract metadata from plan
         const planWorkId: string | undefined = plan.source?.work_id || plan.items?.[0]?.work_id;
         const workId = planWorkId || 'unknown';
         const issue = plan.items?.[0]?.issue;
         const planId: string = plan.id || path.basename(planDir);
-        if (!isSameFile(path.join(getRunsDir(), String(planId), 'plan.json'), resolvedPath)) resumeCommand += ` ${planPath ?? resolvedPath}`;
         // A new run's record needs an ID in FABER's form. An earlier run is resumed under the ID it has
         if (!options.resume && !(typeof planId === 'string' && PLAN_ID_PATTERN.test(planId))) {
           throw new Error(
@@ -855,12 +879,6 @@ export function createWorkflowExecuteCommand(): Command {
             }
           }
           return;
-        }
-
-        // An approval is given for the step a run stopped before, after the
-        // person has seen where the run is: it needs --resume of that run
-        if (options.approve && !options.resume) {
-          throw new Error('--approve needs --resume <run-id>: approve the step a run is waiting on');
         }
 
         // A value that is not known refuses the run here, before it has a record
@@ -1031,9 +1049,9 @@ export function createWorkflowExecuteCommand(): Command {
           }
           if (waiting) {
             console.log(chalk.yellow(`\nWaiting for approval of ${waiting.phase}:${waiting.step_id}: ${waiting.reason}`));
-            console.log(chalk.cyan(`To approve and continue: ${resumeCommand} --resume ${result.run_id} --approve ${waiting.step_id}`));
+            console.log(chalk.cyan(`To approve and continue: ${resumeCommand(result.run_id ?? '', planForHint)} --approve ${waiting.step_id}`));
           } else if (result.run_status !== 'completed' && result.error_code !== 'other_runner') {
-            console.log(chalk.cyan(`\nTo resume: ${resumeCommand} --resume ${result.run_id}`));
+            console.log(chalk.cyan(`\nTo resume: ${resumeCommand(result.run_id ?? '', planForHint)}`));
           }
         }
 
@@ -1050,7 +1068,7 @@ export function createWorkflowExecuteCommand(): Command {
         }
       } catch (error) {
         if (runState && !options.json && !(error instanceof RunNotStartedError)) {
-          console.error(chalk.cyan(`To resume: ${resumeCommand} --resume ${runState.runId}`));
+          console.error(chalk.cyan(`To resume: ${resumeCommand(runState.runId, planForHint)}`));
         }
         handleWorkflowError(error, options);
       }
@@ -1061,7 +1079,9 @@ export function createWorkflowExecuteCommand(): Command {
 
 /**
  * Where the plan of a run is: at the path that was given, or, for a run that is resumed
- * and when nothing is there, in the plan's folder under the project's runs folder.
+ * without one, in the plan's folder under the project's runs folder. A path that was given
+ * is where the person wants the run, so no other one takes its place.
+ * @throws Error when a run is resumed with a path where neither a plan nor its record is
  */
 function findPlanPath(given: string | undefined, runId: string | undefined): string {
   if (!runId) {
@@ -1070,8 +1090,16 @@ function findPlanPath(given: string | undefined, runId: string | undefined): str
     }
     return path.resolve(given);
   }
-  if (given !== undefined && existsSync(path.resolve(given))) return path.resolve(given);
-  const planId = parseRunId(runId)?.planId;
+  const run = parseRunId(runId);
+  if (given !== undefined) {
+    const planPath = path.resolve(given);
+    if (existsSync(planPath)) return planPath;
+    const planDir = path.dirname(planPath);
+    const isHere = run && [RunStateStore.statePathFor(planDir, runId), path.join(planDir, run.suffix, 'events.jsonl')].some(existsSync);
+    if (isHere) return path.join(planDir, 'plan.json');
+    throw new Error(`No plan is at ${planPath}, nor a record of run ${runId} beside it. Leave the path out to resume the run in this checkout: a record that is not here is restored into its runs folder from the run's last save`);
+  }
+  const planId = run?.planId;
   // An older run can have an ID that is not in FABER's form, but none names another folder
   if (!planId || planId === '.' || planId === '..' || /[/\\]/.test(planId)) {
     throw new Error(`Invalid run ID: ${runId} (expected {plan_id}-run-{timestamp})`);
@@ -1079,13 +1107,24 @@ function findPlanPath(given: string | undefined, runId: string | undefined): str
   return getPlanPath(runId);
 }
 
-/** Whether two paths name one file. A folder above it can be a link */
-function isSameFile(one: string, other: string): boolean {
-  try {
-    return realpathSync(one) === realpathSync(other);
-  } catch {
-    return one === other;
+const HARNESSES: readonly string[] = ['claude-code', 'opencode', 'codex', 'api'];
+
+/** @throws Error when --harness or --phase names what there is not */
+function assertArguments(harness: string | undefined, phases: string[] | null): void {
+  if (harness !== undefined && !HARNESSES.includes(harness)) {
+    throw new Error(`Unknown harness: ${harness} (expected ${HARNESSES.join(', ')})`);
   }
+  const unknown = phases?.find((phase) => !RUN_PHASES.includes(phase));
+  if (unknown !== undefined) {
+    throw new Error(`Unknown phase: "${unknown}" (expected one or more of ${RUN_PHASES.join(', ')})`);
+  }
+}
+
+/** @throws Error when --step names no step of the plan. A plan that is not known, or cannot be run, is for others to refuse */
+function assertStepOfPlan(step: string | undefined, plan: SavedPlan | undefined): void {
+  if (!step || !plan?.workflow?.phases) return;
+  const steps = Object.values(plan.workflow.phases).flatMap((phase) => phase?.steps ?? []);
+  if (!steps.some(({ id }) => id === step)) throw new Error(`The plan has no step ${step}`);
 }
 
 /** @throws Error when a run is not one of the plan */
@@ -1099,10 +1138,15 @@ function assertRunOfPlan(runId: string, planId: string): void {
   }
 }
 
-/** @throws Error when a run cannot go on from this state, or not with this approval */
-function assertResumable(state: RunState, approve: string | undefined): void {
-  if (state.status === 'completed') {
-    throw new Error(`Run ${state.run_id} already completed. To run the plan again, omit --resume.`);
+/**
+ * @param mayBeComplete - Whether only its record is asked for, so that a complete run is no error
+ * @param isSaved - Whether the state is the one in the run's last save, and the record here is another one or none
+ * @throws Error when a run cannot go on from this state, or not with this approval
+ */
+function assertResumable(state: RunState, approve: string | undefined, { mayBeComplete = false, isSaved = false } = {}): void {
+  if (state.status === 'completed' && !mayBeComplete) {
+    throw new Error(`Run ${state.run_id} already completed: the run is complete, and no step is left. To run the plan again, omit --resume.`
+      + (isSaved ? ' To have the record of its last save here, add --restore' : ''));
   }
   if (!approve) return;
   const waiting = state.awaiting_approval;
@@ -1115,15 +1159,42 @@ function assertResumable(state: RunState, approve: string | undefined): void {
 }
 
 /** What a restore did, for a person to read */
-function restoreText({ restored, unsaved, kept }: RunRestoreOutcome): string[] {
+function restoreText({ restored, unsaved, kept }: RunRestoreOutcome, planDir: string, dryRun = false): string[] {
   if (!restored) return [];
-  const before = { missing: 'It was not here', behind: 'The one here was older', replaced: kept ? `The one here is kept in ${path.relative(process.cwd(), kept)}` : 'The one here could not be kept' }[restored];
-  const lines = [`Record: restored from its last save. ${before}`];
+  // It names the folder, so that a person sees where the run is now
+  const lines = dryRun
+    ? [{
+      missing: `Record: not here. It would be restored from its last save into ${planDir}`,
+      behind: `Record: older than its last save. It would be restored from there into ${planDir}`,
+      replaced: `Record: the one in ${planDir} would be replaced with its last save, and kept in the run's detail folder`,
+      plan: `Record: its plan is not here. It would be restored from its last save into ${planDir}`,
+    }[restored]]
+    : [{
+      missing: `Record: restored from its last save into ${planDir}. It was not here`,
+      behind: `Record: restored from its last save into ${planDir}. The one here was older`,
+      replaced: `Record: restored from its last save into ${planDir}. The one here is kept in ${path.relative(process.cwd(), kept ?? '')}`,
+      plan: `Record: its plan was not here, and is restored from its last save into ${planDir}`,
+    }[restored]];
   if (unsaved > 0) {
     const [paths, were, are] = unsaved === 1 ? ['path', 'was', 'is'] : ['paths', 'were', 'are'];
     lines.push(`Work: ${unsaved} changed ${paths} of the working tree it ran in ${were} in no commit at that save, and ${are} ${restored === 'missing' ? 'not here' : 'not in it'}`);
   }
   return lines;
+}
+
+/** What `--restore` of a complete run ends with: the record is what was asked for, and no step is left */
+function reportComplete(state: RunState, statePath: string, json: boolean | undefined): void {
+  if (!json) {
+    console.log(chalk.green(`✓ Run ${state.run_id} is complete, and its record here is the one of its last save. No step ran`));
+    return;
+  }
+  const steps = Object.values(state.phases).filter((phase) => phase.enabled !== false).flatMap((phase) => Object.values(phase.steps));
+  const done = steps.filter(({ status }) => status === 'completed' || status === 'skipped').length;
+  const data = {
+    status: 'completed', phases: [], duration_ms: 0, steps_completed: done, steps_total: steps.length, steps_already_completed: done,
+    run_id: state.run_id, state_path: statePath, run_status: state.status, cost_usd: state.cost_usd,
+  };
+  console.log(JSON.stringify({ status: 'success', data }, null, 2));
 }
 
 /** Why a run stopped over its saves, for a person to read */

@@ -252,6 +252,9 @@ export function handlerId(handler: string): string {
   return /^\/[\w:.-]{1,100}$/.test(command) ? command : 'unknown';
 }
 
+/** The phases that the executor runs, in its order */
+export const RUN_PHASES: readonly string[] = Object.keys(PHASES);
+
 /** Whether an event can name the phase. A plan can hold others, which the executor never runs */
 export function isEventPhase(phase: string): boolean {
   return Object.prototype.hasOwnProperty.call(PHASES, phase);

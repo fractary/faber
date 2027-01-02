@@ -87,7 +87,6 @@ describe('the saves of a run', () => {
 
     planDir = path.join(root, '.fractary', 'faber', 'runs', PLAN);
     fs.mkdirSync(planDir, { recursive: true });
-    fs.writeFileSync(path.join(planDir, 'plan.json'), `{"id":"${PLAN}"}\n`);
     const disabled = { enabled: false, steps: [] };
     workflow = {
       phases: {
@@ -98,6 +97,7 @@ describe('the saves of a run', () => {
         release: disabled,
       },
     };
+    fs.writeFileSync(path.join(planDir, 'plan.json'), planText());
     statuses = [];
     during = {};
     ran = [];
@@ -114,6 +114,7 @@ describe('the saves of a run', () => {
 
   const newRun = (): RunStateStore =>
     RunStateStore.create(planDir, { planId: PLAN, workId: '7', workflowId: 'default', phases: workflow.phases });
+  const planText = (): string => `${JSON.stringify({ id: PLAN, workflow: { phases: workflow.phases } })}\n`;
   const resumed = (runState: RunStateStore, folder = planDir): RunStateStore => RunStateStore.load(folder, runState.runId);
   const run = (runState: RunStateStore, options: Partial<WorkflowExecuteOptions> = {}): Promise<WorkflowExecuteResult> => {
     const registry = new ExecutorRegistry();
@@ -897,7 +898,7 @@ describe('the saves of a run', () => {
       expect(log.map((event) => event.event_id)).toEqual(log.map((_event, i) => i + 1));
       expect(log[0].type).toBe('workflow_start');
       expect(log.at(-1).type).toBe('checkpoint');
-      expect(inSave(all[2], 'plan.json')).toBe(`{"id":"${PLAN}"}\n`);
+      expect(inSave(all[2], 'plan.json')).toBe(planText());
       if (save === 'push') expect(tip(runState, remote)).toBe(all[2]);
       expect(fs.existsSync(aliveFile(runState))).toBe(false);
     });

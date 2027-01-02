@@ -55,6 +55,8 @@ export class NotSaved extends Error {
 export type OnRemote = 'none' | 'same' | 'behind' | 'ahead';
 /** Where the record here stands to the last save here */
 export type OnDisk = 'continues' | 'behind' | 'differs';
+/** Where an event log here stands to the one in a save. A longer one goes on from it */
+export type LogOnDisk = 'same' | 'longer' | 'behind' | 'differs';
 
 /** The content of a summary file, or undefined when there is none */
 export function readSummaryFile(file: string): Buffer | undefined {
@@ -72,10 +74,11 @@ export function readSummaryFile(file: string): Buffer | undefined {
  * Where an event log stands to the one in a save. Line breaks are compared as `\n`, and one at
  * the end that only one of them has does not count: a checkout or an editor can change them.
  */
-export function compareLogs(here: string, saved: string): OnDisk {
+export function compareLogs(here: string, saved: string): LogOnDisk {
   const plain = (log: string): string => withoutLastBreak(log.replace(/\r\n/g, '\n'));
   const [ours, theirs] = [plain(here), plain(saved)];
-  if (theirs === '' || ours === theirs || ours.startsWith(`${theirs}\n`)) return 'continues';
+  if (ours === theirs) return 'same';
+  if (theirs === '' || ours.startsWith(`${theirs}\n`)) return 'longer';
   return theirs.startsWith(ours) ? 'behind' : 'differs';
 }
 
@@ -112,6 +115,11 @@ export class RunRef {
 
   get name(): string {
     return `${RUN_REF_PREFIX}${this.runId}`;
+  }
+
+  /** Whether the ref has a file of its own here. Git lists none that it cannot read */
+  get hasFile(): boolean {
+    return this.commonDir !== undefined && statusOf(path.join(this.commonDir, this.name)) !== undefined;
   }
 
   /** In the folder that all worktrees share, where no commit step can stage it */
@@ -197,12 +205,15 @@ export class RunRef {
   /**
    * What reads the files of a save, by the names they have there. A file that it does not
    * have is undefined.
+   * @param onlyPlain - Whether an entry that is no plain file is refused, such as a link
    * @throws NotSaved, as the function it returns does
    */
-  async open(save: string): Promise<(name: string) => Promise<Buffer | undefined>> {
+  async open(save: string, onlyPlain = false): Promise<(name: string) => Promise<Buffer | undefined>> {
     const listed = (await this.need(['ls-tree', '-r', '-z', save])).split('\0').map((line) => line.split('\t'));
     return async (name) => {
-      const entry = listed.find(([, each]) => each === name)?.[0];
+      // A file or a submodule can have the name of a folder above it
+      const [entry, at] = listed.find(([, each]) => each === name || (onlyPlain && name.startsWith(`${each}/`))) ?? [];
+      if (onlyPlain && entry !== undefined && (at !== name || !/^100(644|755) blob /.test(entry))) throw new NotSaved('ref_not_usable');
       return entry === undefined ? undefined : this.needBytes(['cat-file', 'blob', entry.split(' ')[2]], { maxBuffer: MAX_FILE_BYTES });
     };
   }

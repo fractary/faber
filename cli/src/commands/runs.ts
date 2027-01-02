@@ -54,6 +54,7 @@ const FETCHED: Record<RunFetchStatus | RunListStatus, string> = {
   kept_differs: 'kept: this machine has saves that the code host\'s do not continue',
   kept: 'kept: its ref here names no save, or git did not say how it stands to the code host\'s',
   not_on_remote: 'not on the code host',
+  not_fetched: 'not fetched: its download from the code host failed, or did not end in time',
   not_written: 'not written: git here did not write its ref, or what the code host has is no save',
   different: 'here, and not the same',
   not_here: 'not here',
@@ -178,7 +179,7 @@ export function createRunsCommand(): Command {
             }
           }
         }
-        if (runs.some(({ status }) => status === 'not_written')) process.exit(1);
+        if (runs.some(({ status }) => status === 'not_written' || status === 'not_fetched')) process.exit(1);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (options.json) {
