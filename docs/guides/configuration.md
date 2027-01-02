@@ -154,7 +154,7 @@ At the end of every step attempt and each time a run stops, `workflow-execute` s
 
 **One runner at a time.** A run does not start while another runner has it: one that is alive on this machine, or one that saved the run where this copy of its record lacks it. With `push` and `required`, `origin` is asked for that first. The command then exits with code 1, runs no step and leaves the record as it is. Resume the run where it ran last. A runner that finds out later that another one continued the run stops, and leaves the other's saves as they are. Its copy of the run is then not resumed without `--restore`.
 
-**A record that is gone or older.** `workflow-execute --resume {run_id}` needs no plan path. When the run's record is not in the working tree, or is older than its last save, for example after `git stash -u` or `git checkout -- .`, the command writes the plan, the state file and the log from that save, says so in one line, and goes on. When the record here went on in another way, the command refuses. `--restore` then replaces it with the last save, and keeps what it replaces in the run's `detail/replaced/` folder.
+**A record that is gone or older.** `workflow-execute --resume {run_id}` needs no plan path. When the run's record is not in the working tree, or is older than its last save, for example after `git stash -u` or `git checkout -- .`, the command writes the plan, the state file and the log from that save, says so in one line, and goes on. When the record here went on in another way, the command refuses. `--restore` then replaces it with the last save, and keeps what it replaces in the run's `detail/replaced/` folder. When it cannot keep that, it is refused and writes nothing. A plan path that is given decides where the record is: when neither a plan nor the run's record is there, the command is refused. Without one, a record that another worktree of the repository has is not written into this one: the command names that worktree.
 
 Other line breaks in the log, or a missing one at its end, do not keep a run from starting.
 
@@ -167,11 +167,12 @@ git checkout {branch of the work}         # must contain the commit that the sav
 fractary-faber workflow-execute --resume {run_id}
 ```
 
-- `runs fetch` never replaces a save that is here. It says which refs it kept and why.
+- `runs fetch` never replaces a save that is here. It says which refs it kept and why. A run that cannot be downloaded is `not_fetched`, and does not hold up the others.
+- Run the commands where the project's `.fractary` folder is, or is to be. A project in a subfolder whose `.fractary` folder is not in the clone is otherwise taken to be at the top of the repository. The line about the restored record names the folder it was written into.
 - A resume does not fetch by itself. When the run is not here, it names the command that does.
 - The checkout must contain the commit that the work stood on at the last save. That commit comes with the run's ref, also when no branch on the code host has it, and the command names it when it is missing. Changes that were not committed on the other machine are not here, and the command says how many there were.
 - The detail of the earlier steps stays on the machine that ran them, or in the [archive](#archive-of-run-detail).
-- A clone that another runner overtook can have saves of its own, which `runs fetch` keeps. To give them up and take the other's, run `git update-ref --no-deref -d refs/faber/runs/{run_id}`, fetch the run again, and resume it with `--restore`.
+- A clone that another runner overtook can have saves of its own, which `runs fetch` keeps. To give them up and take the other's, run `git update-ref --no-deref -d refs/faber/runs/{run_id}`, fetch the run again, and resume it with `--restore`. When the other runner completed the run, that only brings the record here up to date: no step runs, and the exit code is 0.
 
 [records/README.md](../../records/README.md#saves) has the form of a save and the reasons why one can be missing.
 

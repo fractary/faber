@@ -226,14 +226,16 @@ The config is that of the plan's own root. When a linked worktree has none, it i
 | `runner_alive` | The run's liveness file names a process that is alive on this machine | Wait for that runner. When the process is another program that got the same ID, delete the file |
 | `record_changed` | The state file changed while the command started | Look at the run, and resume it if it is not complete |
 | `copy_refused` | The state file has the `error_code` `other_runner` | Resume the run where it ran last, or go on here with `--restore`, as below |
-| `copy_behind` | The record here is older than the newest save on the run's ref here: the log is gone or is only the beginning of the saved one, or the state file has an earlier `updated_at` | The command restores such a record by itself. It refuses one whose log is older while its state is newer, because that state would be lost: `--restore` replaces it |
+| `copy_behind` | The record here is older than the newest save on the run's ref here: the log is gone or is only the beginning of the saved one, or the two logs are the same and the state file has an earlier `updated_at`. A log with lines that the save lacks is never older, whatever a clock says | The command restores such a record by itself. It refuses one whose log is older while its state is newer, because that state would be lost: `--restore` replaces it |
 | `copy_differs` | The log here and the one in that save went on in different ways | Resume the run where it ran last, or go on here with `--restore` |
 | `remote_ahead` | With `push` or `required`: the remote has a save that is not among those of the ref here. It is asked each time | Resume the run where it ran last, or fetch the run's ref and resume it. When the ref here is broken, delete it first |
 | `no_record` | The record is not here, or `--restore` was asked for, and the run has no ref here | `fractary-faber runs fetch {run_id}`, and resume the run |
-| `save_not_usable` | The record is to be restored, and the ref here names no save, or its save lacks the state or the plan, or has the state of another run | When the ref is broken, delete it, fetch it, and resume the run |
+| `save_not_usable` | The record is to be restored, and the ref here names no save, or its save lacks the state or the plan, has a link or a submodule in the place of a file, or has a state or a plan that is not this run's or that cannot be run | When the ref is broken, delete it, fetch it, and resume the run |
+| `record_not_readable` | The state file here is empty, cut off, or holds no state | `--restore` puts the last save in its place |
+| `record_elsewhere` | The command got no plan path, the record is not here, and another worktree of the repository has it in the same folder. Or git did not say | Resume the run in that worktree, or with the plan path that the sentence names |
 | `plan_differs` | The record is to be restored, and the `plan.json` here is not the one in the save | Move that file away, and resume the run. `--restore` does not replace it |
 | `work_not_here` | The record is to be restored, and `work.commit` of the save is not in this repository, or the checkout here does not contain it | Check out that commit, or a branch that holds it, and resume the run |
-| `not_written` | The files of the record could not be written, or a link or a folder is in the place of one | See to the folder, and resume the run |
+| `not_written` | The files of the record could not be written, a link or a folder is in the place of one, the plan's folder is a link that leads out, or `--restore` could not keep what it would replace | See to the folder, and resume the run |
 
 The reason is in the `RunNotStartedError` of the SDK. The command prints its sentence. Line breaks do not count when the logs are compared, nor does a missing one at the end, because a checkout or an editor can change them. The next save holds the log as it is on disk. A state file that was only written again in another form is accepted.
 
@@ -249,18 +251,28 @@ The reason is in the `RunNotStartedError` of the SDK. The command prints its sen
 | `kept` | Kept: it names no save, stands for another ref, or git did not say how the two stand to each other |
 | `not_on_remote` | A run that was named is neither on the remote nor here |
 | `not_written` | Git here did not write the ref, or what the remote has under the name is no save |
+| `not_fetched` | The remote has the run, and its download failed or did not end in time. The ref here is as it was |
 
-`runs fetch --list` downloads nothing. It names the runs of the remote, each with `same`, `different` or `not_here`, or `not_on_remote` for a named one. The exit code is 0 when the remote answered, also when refs were kept or a named run is not there. It is 1 when a ref was not written, and when nothing is known of the remote's runs: `run_id_form`, `no_repository`, `no_remote`, `remote_failed` or `remote_timeout`. The listing may take 30 seconds and the download 120. A download that did not end in time changes no ref.
+`runs fetch --list` downloads nothing. It names the runs of the remote, each with `same`, `different` or `not_here`, or `not_on_remote` for a named one. A ref here that git cannot read is `different`. All runs are downloaded at once. When that fails, for example because the remote has one that is damaged, each is downloaded by itself. The listing may take 30 seconds, and all downloads together 120: a run that is not reached by then is `not_fetched`, and the next `runs fetch` goes on with it. The exit code is 0 when the remote answered, also when refs were kept or a named run is not there. It is 1 when a run is `not_written` or `not_fetched`, and when nothing is known of the remote's runs: `run_id_form`, `no_repository`, `no_remote`, `remote_failed` or `remote_timeout`.
 
-**Restore.** `workflow-execute --resume {run_id}` needs no plan path: the plan's folder is found from the run ID, under the project's runs folder. Before the run starts, its record there is written from the newest save on the run's ref in this repository, when one of these is so:
+**Where a run is resumed.** `workflow-execute --resume {run_id}` needs no plan path: the plan's folder is found from the run ID, under the runs folder of the project that the command is run in. A record is never written into another place than that without being asked for:
 
-- **The record is not here,** as in a fresh clone after `runs fetch`.
-- **The record is older than the save and holds nothing that the save lacks,** as after `git stash -u` or `git checkout -- .`. Lines at the end of a log that no save has stay, and then only the state is written.
-- **`--restore` asks for it,** whatever the record here is. The state file and the log that it replaces are kept first, in `detail/replaced/{n}/`. When they cannot be, the restore goes on, and the command says so.
+- A plan path that is given decides the place. When no plan is there, and no state file or log of the run beside it, the command is refused and writes nothing.
+- Without a plan path, a record that is not here is not restored while another worktree of the repository has it in the same folder (`record_elsewhere`).
+- The commands that the sentences name have the plan path whenever the run ID alone does not lead to the record from the folder where they are printed.
+- The line about a restore names the folder it wrote into. The record names no folder, so on another machine run the command where the project's `.fractary` folder is, or is to be. In a project in a subfolder of the repository, and without a `.fractary` folder in the clone, the project is taken to be at the top of the repository.
+
+**Restore.** Before the run starts, its record there is written from the newest save on the run's ref in this repository, when one of these is so:
+
+- **The record is not here,** as in a fresh clone after `runs fetch`. When only the log is left, and has lines that no save has, it stays and only the state is written. When only `plan.json` is not here, only that is written.
+- **The record is older than the save and holds nothing that the save lacks,** as after `git stash -u` or `git checkout -- .`. A record whose log has lines that the save lacks is not older, and stays.
+- **`--restore` asks for it,** whatever the record here is. The state file and the log that it replaces are kept first, in `detail/replaced/{n}/`. When they cannot be, the command is refused (`not_written`) and writes nothing, because no save may have their last lines. With `--dry-run` it only says that it would replace the record. `--restore` also takes a run that is complete: its record is restored, no step runs, and the exit code is 0. Without it, `--resume` of a complete run is refused.
 
 The files are `plan.json`, `state-{run_suffix}.json` and `{run_suffix}/events.jsonl`, byte for byte as in the save. A `plan.json` that is the same stays. The detail of the run is not restored: it was never on the code host. The command says in one line that the record is from the last save, and in another how many changed paths were in no commit at that save. The log gets no line about it.
 
-Everything that can refuse a restore is looked at before the first file is written, so after a refusal the working tree, the refs and the remote are as they were. That is another runner on this machine, a newer save on the remote (with `push` or `required`), a run that is complete, an approval that the run does not wait for, and the reasons in the table above. The work's commit must be in the repository, and `HEAD` must contain it: the runner moves no branch and checks nothing out. A save whose `work.commit` is `null` needs no commit. In a shallow clone git can fail to see that `HEAD` contains the commit: check out the commit itself, or fetch the whole history.
+Everything that can refuse a restore is looked at before the first file is written: the arguments of the command, and that the files in the save are plain files which hold a plan and a state of this run that it can go on from. So after a refusal the working tree, the refs and the remote are as they were. That is another runner on this machine, a newer save on the remote (with `push` or `required`), a run that is complete (without `--restore`), an approval that the run does not wait for, and the reasons in the table above. The work's commit must be in the repository, and `HEAD` must contain it: the runner moves no branch and checks nothing out. A save whose `work.commit` is `null` needs no commit. In a shallow clone git can fail to see that `HEAD` contains the commit: check out the commit itself, or fetch the whole history.
+
+**A restore that is cut off** leaves a record that the next `--resume` restores again or refuses. Of a missing or older record the state file is written last. Of one that is replaced it is written first, so the old log beside it still differs from the save. The files are made in `{run_suffix}/.restore/`, which git ignores, and put in place from there. The next restore of the run removes what is left of it.
 
 **A resume never fetches.** When neither the record nor the ref is here, it names the command that fetches.
 
@@ -275,6 +287,8 @@ git update-ref --no-deref -d refs/faber/runs/{run_id}
 fractary-faber runs fetch {run_id}
 fractary-faber workflow-execute --resume {run_id} --restore
 ```
+
+The last command goes on with the run when the other runner left steps to do. When that one completed the run, it only brings the record here up to date, and runs no step.
 
 **Liveness.** While it works, the runner keeps a small file in the repository's common git directory (`git rev-parse --git-common-dir`), where no commit step can stage it and every worktree finds it. It is not part of the record and is in no save.
 
