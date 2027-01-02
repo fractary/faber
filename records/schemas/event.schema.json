@@ -203,7 +203,16 @@
               "local_source_in_detail",
               "read_failed",
               "write_failed",
-              "timeout"
+              "timeout",
+              "no_repository",
+              "run_id_form",
+              "summary_not_readable",
+              "ref_not_usable",
+              "git_failed",
+              "no_remote",
+              "push_refused",
+              "push_failed",
+              "push_timeout"
             ]
           },
           "handler": { "type": "string" },
@@ -222,7 +231,10 @@
               "detail_not_archived",
               "permissions_bypassed",
               "events_not_written",
-              "fact_not_written"
+              "fact_not_written",
+              "save_not_written",
+              "save_not_pushed",
+              "save_setting_not_read"
             ]
           },
           "steps": { "type": "integer", "minimum": 0 },
@@ -291,12 +303,7 @@
         "else": { "properties": { "metadata": { "type": "object", "properties": { "detail_archive": false } } } }
       },
       {
-        "if": {
-          "required": ["metadata"],
-          "properties": {
-            "metadata": { "type": "object", "required": ["code"], "properties": { "code": { "const": "detail_not_archived" } } }
-          }
-        },
+        "if": { "$ref": "#/definitions/detail_not_archived" },
         "then": {
           "properties": {
             "metadata": {
@@ -307,12 +314,51 @@
           }
         },
         "else": {
-          "properties": { "metadata": { "type": "object", "properties": { "reason": { "enum": ["on_failure_retry", "handler_asked_retry"] } } } }
+          "if": { "$ref": "#/definitions/save_not_written" },
+          "then": {
+            "properties": {
+              "metadata": {
+                "type": "object",
+                "required": ["reason"],
+                "properties": { "reason": { "enum": ["no_repository", "run_id_form", "summary_not_readable", "ref_not_usable", "git_failed"] } }
+              }
+            }
+          },
+          "else": {
+            "if": { "$ref": "#/definitions/save_not_pushed" },
+            "then": {
+              "properties": {
+                "metadata": {
+                  "type": "object",
+                  "required": ["reason"],
+                  "properties": { "reason": { "enum": ["no_remote", "push_refused", "push_failed", "push_timeout"] } }
+                }
+              }
+            },
+            "else": {
+              "properties": { "metadata": { "type": "object", "properties": { "reason": { "enum": ["on_failure_retry", "handler_asked_retry"] } } } }
+            }
+          }
         }
       }
     ]
   },
   "definitions": {
+    "detail_not_archived": {
+      "type": "object",
+      "required": ["metadata"],
+      "properties": { "metadata": { "type": "object", "required": ["code"], "properties": { "code": { "const": "detail_not_archived" } } } }
+    },
+    "save_not_written": {
+      "type": "object",
+      "required": ["metadata"],
+      "properties": { "metadata": { "type": "object", "required": ["code"], "properties": { "code": { "const": "save_not_written" } } } }
+    },
+    "save_not_pushed": {
+      "type": "object",
+      "required": ["metadata"],
+      "properties": { "metadata": { "type": "object", "required": ["code"], "properties": { "code": { "const": "save_not_pushed" } } } }
+    },
     "version": { "type": ["string", "null"], "pattern": "^[0-9]{1,6}(\\.[0-9]{1,6}){1,3}([-+][0-9A-Za-z.+-]{1,40})?$" },
     "hash": { "type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$" },
     "model": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}(@([0-9]{8}|default|latest))?(\\[[a-z0-9]{1,8}\\])?$" },

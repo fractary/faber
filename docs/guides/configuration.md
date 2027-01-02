@@ -128,13 +128,53 @@ faber:
     path: .fractary/faber/runs         # Directory for run artifacts
     approver_name: true                # Name who approved a step in the run's committed record
     detail_archive: run-detail         # Optional: the file handler that runs send their local detail to
+    save: push                         # Optional: local, push or required. Whether the record of a run is pushed
 ```
 
 `runs.approver_name` is `true` by default: `workflow-execute --approve` then writes the name of the operating-system user who ran it to the run's state file and event log. Both files are meant to be committed. The name is a label, not proof. Set it to `false` to write no name. For a plan in a linked git worktree, a `false` in the config of the main checkout counts too. The time of the approval is recorded either way.
 
+#### Saves of a run's record
+
+At the end of every step attempt and each time a run stops, `workflow-execute` saves the run's plan, state file and event log to a git ref of the run's own, `refs/faber/runs/{run_id}`. It changes no branch, no index and no file of the working tree. `runs.save` says whether that ref leaves the machine:
+
+| Value | What happens |
+|-------|--------------|
+| Not set | The ref stays on this machine, and the command says so at the start of every run |
+| `local` | The same, without that line |
+| `push` | The ref is pushed to the remote `origin` after each save. When that fails, the command warns, the run goes on, and the next save pushes everything |
+| `required` | As `push`, but no step starts until the last save is on the code host. When it cannot be pushed, the run stops as `failed`, and can be resumed. Use it on a machine that is deleted after the run |
+
+`FABER_RUNS_SAVE` in the environment takes the config's place, so a machine can set it without a config file. Any other value is refused before the run starts. The config is read in the root that the plan belongs to, and, when that is in a linked worktree and has none, in the same project's root in the main checkout. The config of another folder, such as the repository's root for a project in a subfolder, does not count. When it is there and cannot be read, the run goes on, its record stays on this machine, and both the command and the run's log say so. A machine that must not lose a record should use the variable.
+
+- **A pushed record is as public as the repository.** It holds costs, models, the work item's title, the prompts of the steps and, unless `approver_name` is `false`, who approved a step. It holds no step output: see [Archive of run detail](#archive-of-run-detail) for that.
+- The push also carries the commits of the work that the code host does not have yet, without a branch for them. Changes that are not committed are counted in the record, and are not saved.
+- It is an ordinary `git push` with the sign-in that git has on the machine. It is never forced, and the project's own `pre-push` hook runs each time.
+- The runner does not ask for a password on the terminal. The sign-in comes from what git has: an SSH key, a credential helper, or an askpass program that is set with `GIT_ASKPASS`, `SSH_ASKPASS` or `core.askPass`. Such a program may show a prompt. One that nobody answers ends at the time limit, as any other slow push does.
+- A push may take 120 seconds. With a code host that never answers, a run can take up to 4 minutes to stop after its last step, and up to 6 with `required` when pushes fail slowly.
+
+**One runner at a time.** A run does not start while another runner has it: one that is alive on this machine, or one that saved the run where this copy of its record lacks it. With `push` and `required`, `origin` is asked for that first. The command then exits with code 1, runs no step and leaves the record as it is. Resume the run where it ran last. A runner that finds out later that another one continued the run stops, and leaves the other's saves as they are. Its clone then has saves that the fetch below does not replace, and its copy of the run is not resumed any more. Restoring such a clone is not built yet.
+
+A run also does not start when its record here is older than its last save, for example after `git stash -u` or `git checkout -- .`. The save holds the whole record. Until a command restores it, get the two files back by hand, in the plan's folder (`.fractary/faber/runs/{plan_id}`). `{run_suffix}` is the part of the run's ID after `-run-`:
+
+```bash
+mkdir -p {run_suffix}
+git show refs/faber/runs/{run_id}:state-{run_suffix}.json > state-{run_suffix}.json
+git show refs/faber/runs/{run_id}:{run_suffix}/events.jsonl > {run_suffix}/events.jsonl
+```
+
+Other line breaks in the log, or a missing one at its end, do not keep a run from starting.
+
+An ordinary fetch does not bring these refs. This one does:
+
+```bash
+git fetch origin 'refs/faber/runs/*:refs/faber/runs/*'
+```
+
+[records/README.md](../../records/README.md#saves) has the form of a save and the reasons why one can be missing.
+
 #### Archive of run detail
 
-A run's transcripts, command output and step notes stay on the machine, in a `detail/` folder that git ignores. `runs.detail_archive` names an entry under `file.handlers`, and `workflow-execute` then sends the detail there each time a run stops. It has no default: without it, nothing leaves the machine. A storage that is configured for logs is not used instead.
+A run's transcripts, command output and step notes stay on the machine, in a `detail/` folder that git ignores. `runs.detail_archive` names an entry under `file.handlers`, and `workflow-execute` then sends the detail there each time a run stops. It has no default: without it, no detail leaves the machine. A storage that is configured for logs is not used instead.
 
 ```yaml
 faber:

@@ -33,6 +33,8 @@ export type {
   RunStepDetail,
   RunArchivedAttempt,
   RunDetailArchiveStop,
+  RunWork,
+  RunSaveErrorCode,
 } from './run-state.js';
 export type {
   RunEvent,
@@ -42,6 +44,8 @@ export type {
   RunErrorCode,
   RunWarningCode,
   RunArchiveReason,
+  RunSaveReason,
+  RunPushReason,
   RunApprovalReason,
   RunRetryReason,
   RunStepDecidedBy,
@@ -53,5 +57,9 @@ export { mayNameApprover } from './approver-name.js';
 export type { RunDetailLog, RunDetailOptions } from './run-detail.js';
 export type { RunDetailArchive, RunDetailArchiveOutcome, RunDetailStorage } from './run-detail-archive.js';
 export { readDetailArchive } from './detail-archive-source.js';
+export { RUN_REF_PREFIX, RUN_SAVE_REMOTE, RunNotStartedError, RunSaver } from './run-save.js';
+export type { RunNotStartedReason, RunSaverOptions } from './run-save.js';
+export { RUN_SAVE_VARIABLE, readRunSave } from './run-save-setting.js';
+export type { RunSaveSetting } from './run-save-setting.js';
 export type { SessionContext, LoadSessionOptions, SaveSessionOptions } from './session.js';
 export * from './types.js';

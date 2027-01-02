@@ -1,0 +1,80 @@
+{
+  "record_version": 1,
+  "writer": {
+    "name": "runner",
+    "version": "2.5.6"
+  },
+  "run_id": "acme-widgets-10-run-2030-03-07T11-00-00Z",
+  "plan_id": "acme-widgets-10",
+  "work_id": "10",
+  "workflow_id": "widgets-release",
+  "status": "failed",
+  "current_phase": "build",
+  "current_step_id": "build:compile",
+  "phases": {
+    "frame": {
+      "status": "skipped",
+      "enabled": false,
+      "steps": {},
+      "retry_count": 0
+    },
+    "architect": {
+      "status": "skipped",
+      "enabled": false,
+      "steps": {},
+      "retry_count": 0
+    },
+    "build": {
+      "status": "in_progress",
+      "steps": {
+        "compile": {
+          "status": "completed",
+          "started_at": "2030-03-07T11:00:01.000Z",
+          "attempts": 1,
+          "role": "maker",
+          "kind": "shell",
+          "provider": "command",
+          "result": "success",
+          "completed_at": "2030-03-07T11:00:03.000Z",
+          "duration_ms": 1900,
+          "detail": {
+            "archived": true,
+            "storage": "run-detail"
+          }
+        },
+        "package": {
+          "status": "pending"
+        }
+      },
+      "retry_count": 0,
+      "started_at": "2030-03-07T11:00:01.000Z"
+    },
+    "evaluate": {
+      "status": "skipped",
+      "enabled": false,
+      "steps": {},
+      "retry_count": 0
+    },
+    "release": {
+      "status": "pending",
+      "steps": {
+        "ship": {
+          "status": "pending"
+        }
+      },
+      "retry_count": 0
+    }
+  },
+  "steps_completed": [
+    "build:compile"
+  ],
+  "artifacts": {},
+  "started_at": "2030-03-07T11:00:00.000Z",
+  "updated_at": "2030-03-07T11:00:06.000Z",
+  "error": "Another runner continued this run",
+  "error_code": "other_runner",
+  "work": {
+    "commit": "cccccccccccccccccccccccccccccccccccccccc",
+    "unsaved": 2
+  }
+}

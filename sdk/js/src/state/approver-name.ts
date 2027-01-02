@@ -40,7 +40,7 @@ export function mayNameApprover(planRoot: string, startDir: string): boolean {
  * The same root in the repository's main checkout, and that checkout's own root,
  * when a root is in a linked worktree. It throws when git does not say where that is.
  */
-function mainCheckoutRoots(root: string): string[] {
+export function mainCheckoutRoots(root: string): string[] {
   let top = path.resolve(root);
   while (!fs.existsSync(path.join(top, '.git'))) {
     if (top === path.dirname(top)) return [];

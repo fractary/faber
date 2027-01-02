@@ -190,8 +190,22 @@ describe('the event schema', () => {
   it('lists every warning code, reason and field of a runner line', () => {
     const { properties } = readJson('records/schemas/event.schema.json').then.properties.metadata;
     expect(properties.code.enum).toEqual(unionValues('RunWarningCode'));
-    expect(properties.reason.enum).toEqual([...unionValues('RunRetryReason'), ...unionValues('RunArchiveReason')]);
+    expect(properties.reason.enum).toEqual(
+      ['RunRetryReason', 'RunArchiveReason', 'RunSaveReason', 'RunPushReason'].flatMap(unionValues));
     expect(properties.field.enum).toEqual([...RUN_FACT_FIELDS]);
+  });
+
+  it('has the reasons of each warning that needs one under its code', () => {
+    const rules = JSON.stringify(readJson('records/schemas/event.schema.json').then.allOf);
+    for (const name of ['RunRetryReason', 'RunArchiveReason', 'RunSaveReason', 'RunPushReason']) {
+      expect(rules).toContain(JSON.stringify({ reason: { enum: unionValues(name) } }));
+    }
+  });
+
+  it('holds the work of a save to the form of a commit', () => {
+    const { RunWork } = readJson('records/schemas/state.schema.json').definitions;
+    expect(RunWork.required).toEqual(['commit', 'unsaved']);
+    expect(RunWork.properties.commit.pattern).toBe(FACT_FORMS.commit.source);
   });
 
   it('holds what was archived to the forms of the SDK, as the state schema does', () => {

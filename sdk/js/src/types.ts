@@ -4,6 +4,8 @@
  * This file contains all shared TypeScript interfaces used across the SDK.
  */
 
+import type { RunSaveMode } from './defaults.js';
+
 // ============================================================================
 // Common Types
 // ============================================================================
@@ -726,6 +728,7 @@ export interface FaberConfig {
  *     path: .fractary/faber/runs
  *     approver_name: true
  *     detail_archive: run-detail
+ *     save: push
  * ```
  */
 export interface FaberPluginConfig {
@@ -750,6 +753,11 @@ export interface FaberPluginConfig {
      * at each stop (default: none, and detail stays on the machine)
      */
     detail_archive?: string;
+    /**
+     * Whether the summary of a run is pushed from its git ref at each save point (default:
+     * none, and it stays on the machine). FABER_RUNS_SAVE in the environment takes its place
+     */
+    save?: RunSaveMode;
   };
   changelog?: {
     /** Path for the project-level changelog file */

@@ -29,6 +29,8 @@ import type {
   RunErrorCode,
   RunEventInput,
   RunEventMetadata,
+  RunPushReason,
+  RunSaveReason,
   RunStepDecidedBy,
   RunWarningCode,
 } from './run-events.js';
@@ -170,6 +172,20 @@ export interface RunTokens {
   output: number;
 }
 
+/** What a save says of the work in the run's repository, as it was just before the save */
+export interface RunWork {
+  /**
+   * The head commit, which the save carries along. Null when there is none
+   * @pattern ^([0-9a-f]{40}|[0-9a-f]{64})$
+   */
+  commit: string | null;
+  /** Number of paths with changes that no commit holds, without the run's own files. Null when git did not say */
+  unsaved: number | null;
+}
+
+/** Why the runner stopped a run over its saves: another runner saved it, or its last save is not on the code host */
+export type RunSaveErrorCode = 'other_runner' | 'save_required';
+
 /** Persisted state of one phase */
 export interface RunPhaseState {
   status: RunPhaseStatus;
@@ -223,6 +239,8 @@ export interface RunState {
   updated_at: RunTimestamp;
   completed_at?: RunTimestamp;
   error?: string;
+  /** Present when the run failed for its saves, and not for a step */
+  error_code?: RunSaveErrorCode;
   pause_reason?: string;
   /** The step the run is waiting for a person to approve */
   awaiting_approval?: RunApprovalWait;
@@ -235,6 +253,8 @@ export interface RunState {
   cost_usd?: number;
   /** Tokens used by every session in the run that reported them */
   tokens_used?: RunTokens;
+  /** The work that the run's last save stands on, written before the save was made. Absent in a run that the runner never saved */
+  work?: RunWork;
 }
 
 /**
@@ -590,6 +610,15 @@ export class RunStateStore {
     return path.join(path.dirname(this.filePath), suffix, EVENTS_FILE);
   }
 
+  /** Whether the state file says what this store holds: nobody wrote it since. One that cannot be read counts as the same */
+  isOnDisk(): boolean {
+    try {
+      return JSON.stringify(JSON.parse(fs.readFileSync(this.filePath, 'utf-8'))) === JSON.stringify(this.data);
+    } catch {
+      return true;
+    }
+  }
+
   /** Set what is called once when the event log cannot be written. The run goes on without it */
   onEventWriteFailure(callback: (error: unknown) => void): void {
     this.events.onWriteFailure = callback;
@@ -624,6 +653,7 @@ export class RunStateStore {
     this.data.status = 'in_progress';
     delete this.data.completed_at;
     delete this.data.error;
+    delete this.data.error_code;
     delete this.data.pause_reason;
     delete this.data.awaiting_approval;
     this.save();
@@ -889,6 +919,7 @@ export class RunStateStore {
    * Close the run. With `failureMessage` the run fails. Otherwise it completes when
    * every step of every enabled phase is done, fails when any step failed, and is
    * paused when some steps were not run (for example a phase or step filter).
+   * A run that stopped can fail afterwards, when its last save shows another runner.
    * The event log gets `failureCode`, and not the text in `failureMessage`.
    * @returns The run's final status
    */
@@ -901,6 +932,11 @@ export class RunStateStore {
     if (failureMessage !== undefined) {
       this.data.status = 'failed';
       this.data.error = failureMessage;
+      if (failureCode === 'other_runner' || failureCode === 'save_required') this.data.error_code = failureCode;
+      // It can have completed, or stopped for an approval, a moment ago
+      delete this.data.completed_at;
+      delete this.data.awaiting_approval;
+      delete this.data.pause_reason;
     } else if (failedCount > 0) {
       this.data.status = 'failed';
       this.data.error = `${failedCount} step(s) failed`;
@@ -931,9 +967,15 @@ export class RunStateStore {
     return this.data.status;
   }
 
-  /** Record a warning in the event log: what it is about, and the number of steps it is about, if it has one */
-  recordWarning(code: RunWarningCode, steps?: number): void {
-    this.emit({ type: 'warning', metadata: { code, steps } }, this.timestamp());
+  /** Record a warning in the event log: what it is about, and the number of steps it is about or its reason, if it has one */
+  recordWarning(code: RunWarningCode, steps?: number, reason?: RunSaveReason | RunPushReason): void {
+    this.emit({ type: 'warning', metadata: { code, steps, reason } }, this.timestamp());
+  }
+
+  /** Record what the next save says of the work. It is no transition, so it has no event */
+  recordWork({ commit, unsaved }: RunWork): void {
+    this.data.work = { commit, unsaved };
+    this.save();
   }
 
   /**

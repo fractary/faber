@@ -45,13 +45,15 @@ import type {
   StepResultHandling,
   WorkflowAutonomyConfig,
 } from '../workflow/resolver.js';
-import type { RunHarness, RunStateStore, RunStatus } from '../state/run-state.js';
+import type { RunHarness, RunSaveErrorCode, RunStateStore, RunStatus } from '../state/run-state.js';
 import type { RunStepFacts } from '../state/run-facts.js';
 import type { RunApprovalReason, RunErrorCode, RunWarningCode } from '../state/run-events.js';
 import { RunDetail } from '../state/run-detail.js';
 import type { RunDetailLog } from '../state/run-detail.js';
 import { ARCHIVE_TIMEOUT_MS, archiveRunDetail } from '../state/run-detail-archive.js';
 import type { RunDetailArchive, RunDetailArchiveOutcome, RunStepAttempt } from '../state/run-detail-archive.js';
+import { RunSaver, copyRefused } from '../state/run-save.js';
+import type { RunSaveMode } from '../defaults.js';
 
 // ============================================================================
 // Types
@@ -63,6 +65,11 @@ const PHASE_ORDER = ['frame', 'architect', 'build', 'evaluate', 'release'] as co
 const HANDLER_OUTPUT_TAIL = 4000;
 /** The error of a step whose executor threw. The exception's message can hold output, so it goes to local detail. */
 const EXECUTOR_THREW = 'Step executor threw an error';
+/** The error of a run that stopped over its saves */
+const SAVE_ERRORS: Record<RunSaveErrorCode, string> = {
+  other_runner: 'Another runner continued this run',
+  save_required: 'Run stopped: its last save is not on the code host, which faber.runs.save requires before a step starts',
+};
 /** Recovery plan actions, as RESULT-HANDLING.md documents them. Only these are named in the state file. */
 const RECOVERY_ACTIONS = ['goto_step', 'retry', 'stop'];
 /** Options for workflow execution */
@@ -173,6 +180,21 @@ export interface WorkflowExecuteOptions {
   detailArchiveTimeoutMs?: number;
   /** Callback at each stop of a run with run state, with what was archived. What it throws is ignored */
   onDetailArchive?: (outcome: RunDetailArchiveOutcome) => void;
+
+  /**
+   * Save the run's summary to its git ref, `refs/faber/runs/{run_id}`, at the end of every
+   * step attempt and at every stop, and push it unless this is `local`: `readRunSave` reads
+   * the setting. Without it, or without `runState`, no ref is written. A save that fails is a
+   * warning, and with `required` the run stops before its next step. In each mode the run
+   * stops, failed, when another runner saved it meanwhile, and is not started at all when
+   * another runner has it: `execute` then throws a RunNotStartedError, and the record is
+   * as it was
+   */
+  save?: RunSaveMode;
+  /** The setting for `save` could not be read: the run's log and its warnings say so */
+  saveSettingNotRead?: boolean;
+  /** Longest that one push of a save may take, in milliseconds (default 120000) */
+  savePushTimeoutMs?: number;
 }
 
 /** A reason a step needs a person's approval */
@@ -191,6 +213,8 @@ interface FailureDecision {
   reason?: string;
   /** What the on_failure handler's session cost, when one ran */
   handlerCostUsd?: number;
+  /** Why neither a retry nor the handler could start, if it was for the run's saves */
+  saveError?: RunSaveErrorCode;
 }
 
 /** A failed step attempt, with what handling its on_failure needs */
@@ -217,6 +241,8 @@ interface FailedAttempt {
   detail?: RunDetail;
   /** What is left of the run's spending cap, when it has one */
   budgetLeftUsd?: number;
+  /** The run's saves, which can keep a handler from starting */
+  saver?: RunSaver;
 }
 
 /** A step's runtime config, with its sessions limited to what is left of the run's spending cap */
@@ -250,6 +276,8 @@ export interface WorkflowExecuteResult {
   state_path?: string;
   /** Final status recorded in the run state, when executed with run state */
   run_status?: RunStatus;
+  /** Why the run stopped over its saves, if it did */
+  error_code?: RunSaveErrorCode;
   /** Cost in USD of the run so far, across resumes, when executed with run state and the provider reports cost */
   cost_usd?: number;
   /** The step the run stopped before, when its status is `awaiting_approval` */
@@ -314,6 +342,28 @@ export class WorkflowExecutor {
     workflow: ExecutorWorkflow & { inheritance_chain?: string[] },
     options: WorkflowExecuteOptions,
   ): Promise<WorkflowExecuteResult> {
+    const { runState, save: mode } = options;
+    if (runState?.state.error_code === 'other_runner') throw copyRefused(runState.runId);
+    const saver = runState && mode && new RunSaver(runState, {
+      mode,
+      workingDirectory: options.workingDirectory || process.cwd(),
+      pushTimeoutMs: options.savePushTimeoutMs,
+    });
+    try {
+      // Before anything happens, and before the record is changed
+      const notStarted = await saver?.claim();
+      if (notStarted) throw notStarted;
+      return await this.run(workflow, options, saver);
+    } finally {
+      saver?.end();
+    }
+  }
+
+  private async run(
+    workflow: ExecutorWorkflow & { inheritance_chain?: string[] },
+    options: WorkflowExecuteOptions,
+    saver: RunSaver | undefined,
+  ): Promise<WorkflowExecuteResult> {
     const startTime = Date.now();
     const phaseResults: PhaseExecuteResult[] = [];
     let totalStepsCompleted = 0;
@@ -321,6 +371,7 @@ export class WorkflowExecutor {
     let workflowFailed = false;
     let workflowError: string | undefined;
     let workflowErrorCode: RunErrorCode | undefined;
+    let saveError: RunSaveErrorCode | undefined;
     let globalStepIndex = 0;
     let stepsAlreadyCompleted = 0;
     let awaitingApproval: ApprovalRequired | undefined;
@@ -358,6 +409,13 @@ export class WorkflowExecutor {
         runState?.recordWarning(code, steps);
       }
     };
+    saver?.onWarning((message, code, reason) => {
+      try {
+        report(message);
+      } finally {
+        if (code) runState?.recordWarning(code, undefined, reason);
+      }
+    });
     // The log writes its own warning about this, once it can be written again
     runState?.onEventWriteFailure(() =>
       report("The run's event log (events.jsonl) could not be written, so events are missing from it"));
@@ -384,15 +442,45 @@ export class WorkflowExecutor {
       // It can be an async function too
       void Promise.resolve(found(() => options.onDetailArchive?.(outcome))).catch(() => undefined);
     };
+    /** End a stop whose state is saved. The run fails after all when its last save shows another runner */
+    const closeOut = async (): Promise<RunSaveErrorCode | undefined> => {
+      await archiveDetail();
+      if (!saver || saver.refused) return undefined;
+      await saver.save();
+      if (!saver.refused) return undefined;
+      runState?.finish(SAVE_ERRORS.other_runner, 'other_runner');
+      await archiveDetail();
+      return 'other_runner';
+    };
+    const failedResult = (code: RunSaveErrorCode): WorkflowExecuteResult => ({
+      status: 'failed',
+      phases: phaseResults,
+      duration_ms: Date.now() - startTime,
+      steps_completed: totalStepsCompleted,
+      steps_total: totalSteps,
+      error_code: code,
+      ...(warnings.length > 0 && { warnings }),
+      ...(runState && {
+        steps_already_completed: stepsAlreadyCompleted,
+        run_id: runState.runId,
+        state_path: runState.statePath,
+        run_status: runState.state.status,
+        cost_usd: runState.state.cost_usd,
+      }),
+    });
     let bypass: string[];
     try {
       bypass = this.checkPermissionModes(workflow, options, cliOverrides);
     } catch (error) {
       runState?.finish(error instanceof Error ? error.message : String(error), 'unknown_permission_mode');
-      await archiveDetail();
+      await closeOut();
       throw error;
     }
     if (bypass.length > 0) warn(bypassWarning(bypass), 'permissions_bypassed', bypass.length);
+    if (options.saveSettingNotRead) {
+      warn('The setting faber.runs.save could not be read from .fractary/config.yaml, so the record of this run stays on this machine', 'save_setting_not_read');
+    }
+    saver?.reportClaim();
 
     // Count total steps
     for (const phaseName of PHASE_ORDER) {
@@ -400,6 +488,13 @@ export class WorkflowExecutor {
       if (phase.enabled) {
         totalSteps += phase.steps.length;
       }
+    }
+
+    // With `required`, nothing starts before the code host has a first save of this run
+    const notStarted = options.save === 'required' ? await saver?.whyNotStart() : undefined;
+    if (notStarted) {
+      runState?.finish(SAVE_ERRORS[notStarted], notStarted);
+      return failedResult(await closeOut() ?? notStarted);
     }
 
     // Track outputs from previous steps for context
@@ -474,8 +569,14 @@ export class WorkflowExecutor {
             options.onApprovalRequired?.(phaseName, step, reason);
             break;
           }
-          runState?.approveStep(phaseName, step.id, options.approvedBy);
         }
+        // Before an approval is used: the step stays pending, and the run can resume
+        saveError = await saver?.whyNotStart();
+        if (saveError) {
+          phaseFailed = true;
+          break;
+        }
+        if (gates.length > 0) runState?.approveStep(phaseName, step.id, options.approvedBy);
         phaseEntered = true;
 
         // No step starts once the run's budget is spent: it stays pending
@@ -562,9 +663,11 @@ export class WorkflowExecutor {
               duration_ms: Date.now() - attemptStartTime,
               decided_by: 'executor_error',
             });
+            await saver?.save();
             runState?.finishPhase(phaseName);
-            runState?.finish(`Step ${phaseName}:${step.id} failed: ${EXECUTOR_THREW}`, 'step_failed');
-            await archiveDetail();
+            if (saver?.refused) runState?.finish(SAVE_ERRORS.other_runner, 'other_runner');
+            else runState?.finish(`Step ${phaseName}:${step.id} failed: ${EXECUTOR_THREW}`, 'step_failed');
+            await closeOut();
             throw error;
           }
           // The step's own FABER response block decides its status
@@ -583,8 +686,13 @@ export class WorkflowExecutor {
             loaded: result.loaded,
             facts_not_written: result.facts_not_written,
           });
+          await saver?.save();
           options.onStepComplete?.(phaseName, step, result);
 
+          if (saver?.refused) {
+            saveError = 'other_runner';
+            break;
+          }
           if (result.status !== 'failure') break;
           failure = await this.handleFailure({
             step,
@@ -601,8 +709,10 @@ export class WorkflowExecutor {
             runId,
             detail,
             budgetLeftUsd: budgetLeft(),
+            saver,
           });
           spentUsd += failure.handlerCostUsd ?? 0;
+          saveError = failure.saveError;
           if (failure.action !== 'retry') break;
           retriesUsed.set(phaseName, (retriesUsed.get(phaseName) ?? 0) + 1);
           options.onStepRetry?.(phaseName, step, attempt + 1, failure.reason ?? 'retry');
@@ -628,6 +738,10 @@ export class WorkflowExecutor {
         totalStepsCompleted++;
         globalStepIndex++;
 
+        if (saveError) {
+          phaseFailed = true;
+          break;
+        }
         if (result.status === 'failure' && failure?.action === 'stop') {
           phaseFailed = true;
           workflowErrorCode = 'step_failed';
@@ -671,7 +785,8 @@ export class WorkflowExecutor {
 
     if (awaitingApproval) {
       const durationMs = Date.now() - startTime;
-      await archiveDetail();
+      const refused = await closeOut();
+      if (refused) return failedResult(refused);
       return {
         status: 'awaiting_approval',
         phases: phaseResults,
@@ -690,9 +805,16 @@ export class WorkflowExecutor {
       };
     }
 
+    // The retry of a push can show another runner too
+    if (saver?.refused) saveError = 'other_runner';
+    if (saveError) {
+      runState?.finish(SAVE_ERRORS[saveError], saveError);
+      return failedResult(await closeOut() ?? saveError);
+    }
     const runStatus = runState?.finish(workflowFailed ? workflowError : undefined, workflowErrorCode);
     const durationMs = Date.now() - startTime;
-    await archiveDetail();
+    const refused = await closeOut();
+    if (refused) return failedResult(refused);
 
     return {
       status: workflowFailed ? 'failed' : 'completed',
@@ -952,6 +1074,8 @@ export class WorkflowExecutor {
    * Any other value stops the run. Retries are counted per phase, against its
    * `max_retries`, across resumes of the run. The reason is saved in the
    * committed state file, so it quotes nothing the command wrote.
+   * When the run's saves keep the retry or the command from starting, nothing
+   * is recorded and no retry is used up: the run stops for its saves.
    */
   private async handleFailure(failed: FailedAttempt): Promise<FailureDecision> {
     const { step, phaseName, phase, workflow, attempt, retriesUsed, options } = failed;
@@ -966,6 +1090,12 @@ export class WorkflowExecutor {
       ? `no retries left (max_retries ${maxRetries})`
       : `the ${phaseName} phase allows no retries (max_retries 0)`;
 
+    const budgetSpent = failed.budgetLeftUsd !== undefined && failed.budgetLeftUsd <= 0;
+    if (!budgetSpent && (onFailure.startsWith('/') || (onFailure === 'retry' && retryLeft))) {
+      const saveError = await failed.saver?.whyNotStart();
+      if (saveError) return { action: 'stop', saveError };
+    }
+
     let decision: FailureDecision & { action: 'retry' | 'stop' };
     let handlerStatus: ExecutorResult['status'] | undefined;
     let handlerUsage: Pick<ExecutorResult['metadata'], 'cost_usd' | 'tokens_used'> = {};
@@ -973,7 +1103,7 @@ export class WorkflowExecutor {
       decision = retryLeft
         ? { action: 'retry', reason: `on_failure is retry, ${nextRetry}` }
         : { action: 'stop', reason: `on_failure is retry, but ${noRetries}` };
-    } else if (onFailure.startsWith('/') && failed.budgetLeftUsd !== undefined && failed.budgetLeftUsd <= 0) {
+    } else if (onFailure.startsWith('/') && budgetSpent) {
       decision = { action: 'stop', reason: 'the run\'s budget is spent, so the on_failure handler did not run' };
     } else if (onFailure.startsWith('/')) {
       const handlerResult = await this.runFailureHandler(onFailure, failed, maxRetries);

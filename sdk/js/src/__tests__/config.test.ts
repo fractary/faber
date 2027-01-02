@@ -511,4 +511,32 @@ describe('Config Loading Functions', () => {
       expect(load({ ...legacy, runs: { detail_archive: 7 } })).toBeUndefined();
     });
   });
+
+  describe('faber.runs.save', () => {
+    const load = (faber: Record<string, unknown>): unknown => {
+      const file = path.join(testDir, '.fractary', 'config.yaml');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ version: '2.0', faber }));
+      return loadFaberPluginConfig(testDir).runs?.save;
+    };
+    const workflows = { path: '.fractary/faber/workflows', default: 'default' };
+    const legacy = { workflow: { default: 'default', config_path: '.fractary/faber/workflows' } };
+
+    it('is absent when nothing sets it', () => {
+      expect(loadFaberPluginConfig(testDir, { allowMissing: true }).runs).not.toHaveProperty('save');
+      expect(load({ workflows })).toBeUndefined();
+      expect(load({ ...legacy })).toBeUndefined();
+    });
+
+    it('is one of three, also beside settings of the old format', () => {
+      for (const save of ['local', 'push', 'required']) {
+        expect(load({ workflows, runs: { save } })).toBe(save);
+        expect(load({ ...legacy, runs: { save } })).toBe(save);
+      }
+      for (const save of ['Push', true, 'none', ['push']]) {
+        expect(() => load({ workflows, runs: { save } })).toThrow(ConfigValidationError);
+        expect(() => load({ ...legacy, runs: { save } })).toThrow(ConfigValidationError);
+      }
+    });
+  });
 });

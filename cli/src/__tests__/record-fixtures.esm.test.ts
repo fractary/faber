@@ -307,6 +307,23 @@ describe('the sample records', () => {
     ]);
   });
 
+  it('hold text, folders and addresses where a save of a run is told of, and every one is refused', () => {
+    const [stateEntry, logEntry] = index.filter((entry) => entry.path.startsWith('hostile/acme-widgets-19/'));
+    expect(refused('state.schema.json', readJson(path.join(FIXTURES, stateEntry.path)))).toEqual(['/error_code', '/work/commit', '/work/unsaved']);
+
+    const log = readLog(path.join(FIXTURES, logEntry.path));
+    expect((logEntry.invalid_lines ?? []).map((line) => refused('event.schema.json', log[line - 1]))).toEqual([
+      ['/metadata/reason'],
+      ['/metadata'],
+      // A reason for a save that was not written is none for one that was not pushed, nor the other way round
+      ['/metadata/reason'],
+      ['/metadata/reason'],
+      ['/metadata/reason'],
+      ['/metadata/code'],
+      ['/metadata/reason'],
+    ]);
+  });
+
   it('of version 0 in the current shape lack only the version and the writer', () => {
     const states = index.filter((entry) => entry.shape === 'current' && entry.record_version === 0 && entry.schema === 'state.schema.json');
     expect(states.length).toBeGreaterThan(0);

@@ -37,8 +37,10 @@ import {
   findProjectRoot,
   mayNameApprover,
   readDetailArchive,
+  readRunSave,
+  RunNotStartedError,
 } from '@fractary/faber';
-import type { RunDetailArchiveOutcome, RunState } from '@fractary/faber';
+import type { RunDetailArchiveOutcome, RunSaveErrorCode, RunState } from '@fractary/faber';
 import { parsePositiveInteger } from '../../utils/validation.js';
 import { getCliVersion } from '../../lib/version.js';
 
@@ -832,6 +834,9 @@ export function createWorkflowExecuteCommand(): Command {
           throw new Error('--approve needs --resume <run-id>: approve the step a run is waiting on');
         }
 
+        // A value that is not known refuses the run here, before it has a record
+        const save = readRunSave(workingDirectory);
+
         // Run state: resume an earlier run of this plan, or start a new one
         if (options.resume) {
           const parsed = parseRunId(options.resume);
@@ -872,6 +877,15 @@ export function createWorkflowExecuteCommand(): Command {
           console.log(chalk.gray(`Run: ${runState.runId}${options.resume ? ' (resumed)' : ''}`));
           console.log(chalk.gray(`State: ${path.relative(process.cwd(), runState.statePath)}`));
         }
+        if (save.from === 'default') {
+          // With --json, stdout holds the result only
+          (options.json ? console.error : console.log)(chalk.gray(
+            'Saves: the record of this run stays on this machine. To push it to the code host, set faber.runs.save or FABER_RUNS_SAVE to push or required'
+          ));
+        } else if (save.from === 'unreadable' && options.json) {
+          // Without --json, the run's own warning is printed
+          console.error(chalk.yellow('Saves: faber.runs.save could not be read from .fractary/config.yaml, so the record of this run stays on this machine'));
+        }
 
         // Execute
         let archiveTimedOut = false;
@@ -891,6 +905,9 @@ export function createWorkflowExecuteCommand(): Command {
             cliHarness: options.harness as any,
             cliModel: options.model,
             runState,
+            save: save.mode,
+            // The run warns about it
+            saveSettingNotRead: save.from === 'unreadable',
             detailArchive: readDetailArchive(workingDirectory),
             onDetailArchive: (outcome: RunDetailArchiveOutcome) => {
               archiveTimedOut = outcome.reason === 'timeout';
@@ -998,10 +1015,13 @@ export function createWorkflowExecuteCommand(): Command {
           if (result.cost_usd !== undefined) {
             console.log(chalk.gray(`  Cost: $${result.cost_usd.toFixed(2)} (the run so far, across resumes)`));
           }
+          if (result.error_code) {
+            console.log(chalk.red(`  ${SAVE_STOPS[result.error_code]}`));
+          }
           if (waiting) {
             console.log(chalk.yellow(`\nWaiting for approval of ${waiting.phase}:${waiting.step_id}: ${waiting.reason}`));
             console.log(chalk.cyan(`To approve and continue: fractary-faber workflow-execute ${planPath} --resume ${result.run_id} --approve ${waiting.step_id}`));
-          } else if (result.run_status !== 'completed') {
+          } else if (result.run_status !== 'completed' && result.error_code !== 'other_runner') {
             console.log(chalk.cyan(`\nTo resume: fractary-faber workflow-execute ${planPath} --resume ${result.run_id}`));
           }
         }
@@ -1018,7 +1038,7 @@ export function createWorkflowExecuteCommand(): Command {
           process.exit(0);
         }
       } catch (error) {
-        if (runState && !options.json) {
+        if (runState && !options.json && !(error instanceof RunNotStartedError)) {
           console.error(chalk.cyan(`To resume: fractary-faber workflow-execute ${planPath} --resume ${runState.runId}`));
         }
         handleWorkflowError(error, options);
@@ -1027,6 +1047,12 @@ export function createWorkflowExecuteCommand(): Command {
 }
 
 // Helper functions
+
+/** Why a run stopped over its saves, for a person to read */
+const SAVE_STOPS: Record<RunSaveErrorCode, string> = {
+  other_runner: 'Another runner continued this run, so this one stopped and left the other\'s saves as they are',
+  save_required: 'The last save is not on the code host. faber.runs.save is required, so no step starts without it',
+};
 
 /**
  * The operating-system user who runs this command, for the run's committed record.
