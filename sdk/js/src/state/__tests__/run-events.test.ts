@@ -114,6 +114,67 @@ describe('RunEventLog', () => {
     expect(failures).toHaveLength(1);
   });
 
+  const itWithLinks = process.platform === 'win32' ? it.skip : it;
+
+  describe('with a link in its way', () => {
+    let target: string;
+    let failures: unknown[];
+
+    const open = (): RunEventLog => {
+      const log = new RunEventLog(file, RUN_ID);
+      log.onWriteFailure = (error): void => void failures.push(error);
+      return log;
+    };
+
+    beforeEach(() => {
+      failures = [];
+      target = path.join(dir, 'elsewhere');
+    });
+
+    itWithLinks('writes nothing through one in the place of the log, and says later that lines are missing', () => {
+      fs.writeFileSync(target, 'not a log\n');
+      const log = open();
+      append(log, 'workflow_start');
+      fs.rmSync(file);
+      fs.symlinkSync(target, file);
+      append(log, 'phase_start', 'phase_complete');
+      append(open(), 'workflow_resumed');
+      expect(fs.readFileSync(target, 'utf-8')).toBe('not a log\n');
+      expect(fs.readlinkSync(file)).toBe(target);
+      expect(failures).toHaveLength(2);
+
+      fs.unlinkSync(file);
+      append(log, 'checkpoint');
+      expect(lines().slice(1).map((text) => text && (JSON.parse(text) as RunEvent).type)).toEqual(['warning', 'checkpoint', '']);
+    });
+
+    itWithLinks('makes no file where one in the place of the log leads to nothing', () => {
+      fs.mkdirSync(path.dirname(file));
+      fs.symlinkSync(target, file);
+      append(open(), 'workflow_start');
+      expect(fs.existsSync(target)).toBe(false);
+      expect(failures).toHaveLength(1);
+    });
+
+    itWithLinks('writes nothing through one in the place of the run\'s folder', () => {
+      fs.mkdirSync(target);
+      fs.symlinkSync(target, path.dirname(file));
+      append(open(), 'workflow_start');
+      expect(fs.readdirSync(target)).toEqual([]);
+      expect(failures).toHaveLength(1);
+    });
+
+    itWithLinks('writes as ever when a folder above the run\'s own is one', () => {
+      fs.mkdirSync(target);
+      fs.symlinkSync(target, path.join(dir, 'project'));
+      file = path.join(dir, 'project', 'run', 'events.jsonl');
+      const log = open();
+      append(log, 'workflow_start', 'checkpoint');
+      expect(lines()).toEqual([line(1, 'workflow_start'), line(2, 'checkpoint'), '']);
+      expect(failures).toEqual([]);
+    });
+  });
+
   it('never throws when the callback for a failure does', () => {
     fs.mkdirSync(file, { recursive: true });
     const log = new RunEventLog(file, RUN_ID);

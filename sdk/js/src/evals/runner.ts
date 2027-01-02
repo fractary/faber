@@ -12,6 +12,7 @@ import { ExecutorRegistry } from '../executors/registry.js';
 import { WorkflowExecutor } from '../executors/workflow-executor.js';
 import type { WorkflowExecuteResult } from '../executors/workflow-executor.js';
 import { toExecutorWorkflow } from '../executors/plan-workflow.js';
+import { readPlainFile } from '../state/run-detail.js';
 import { RunStateStore } from '../state/run-state.js';
 import type { RunState } from '../state/run-state.js';
 import { WorkflowResolver } from '../workflow/resolver.js';
@@ -71,8 +72,8 @@ function errorMessage(error: unknown): string {
 function saveArtifacts(outputDir: string, result: EvalTrialResult, ws: EvalTrialWorkspace, runState?: RunStateStore): string {
   const dir = path.join(outputDir, result.task_id, `trial-${result.trial}`);
   fs.mkdirSync(dir, { recursive: true });
-  if (runState && fs.existsSync(runState.statePath)) fs.copyFileSync(runState.statePath, path.join(dir, 'state.json'));
-  if (runState && fs.existsSync(runState.eventsPath)) fs.copyFileSync(runState.eventsPath, path.join(dir, 'events.jsonl'));
+  if (runState && fs.existsSync(runState.statePath)) fs.writeFileSync(path.join(dir, 'state.json'), readPlainFile(runState.statePath));
+  if (runState && fs.existsSync(runState.eventsPath)) fs.writeFileSync(path.join(dir, 'events.jsonl'), readPlainFile(runState.eventsPath));
   const ghLog = path.join(ws.dir, GH_SHIM_FILES.log);
   if (fs.existsSync(ghLog)) fs.copyFileSync(ghLog, path.join(dir, GH_SHIM_FILES.log));
   fs.writeFileSync(path.join(dir, 'grade.json'), JSON.stringify(result.grade, null, 2) + '\n');
