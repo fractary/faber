@@ -152,23 +152,26 @@ At the end of every step attempt and each time a run stops, `workflow-execute` s
 - The runner does not ask for a password on the terminal. The sign-in comes from what git has: an SSH key, a credential helper, or an askpass program that is set with `GIT_ASKPASS`, `SSH_ASKPASS` or `core.askPass`. Such a program may show a prompt. One that nobody answers ends at the time limit, as any other slow push does.
 - A push may take 120 seconds. With a code host that never answers, a run can take up to 4 minutes to stop after its last step, and up to 6 with `required` when pushes fail slowly.
 
-**One runner at a time.** A run does not start while another runner has it: one that is alive on this machine, or one that saved the run where this copy of its record lacks it. With `push` and `required`, `origin` is asked for that first. The command then exits with code 1, runs no step and leaves the record as it is. Resume the run where it ran last. A runner that finds out later that another one continued the run stops, and leaves the other's saves as they are. Its clone then has saves that the fetch below does not replace, and its copy of the run is not resumed any more. Restoring such a clone is not built yet.
+**One runner at a time.** A run does not start while another runner has it: one that is alive on this machine, or one that saved the run where this copy of its record lacks it. With `push` and `required`, `origin` is asked for that first. The command then exits with code 1, runs no step and leaves the record as it is. Resume the run where it ran last. A runner that finds out later that another one continued the run stops, and leaves the other's saves as they are. Its copy of the run is then not resumed without `--restore`.
 
-A run also does not start when its record here is older than its last save, for example after `git stash -u` or `git checkout -- .`. The save holds the whole record. Until a command restores it, get the two files back by hand, in the plan's folder (`.fractary/faber/runs/{plan_id}`). `{run_suffix}` is the part of the run's ID after `-run-`:
-
-```bash
-mkdir -p {run_suffix}
-git show refs/faber/runs/{run_id}:state-{run_suffix}.json > state-{run_suffix}.json
-git show refs/faber/runs/{run_id}:{run_suffix}/events.jsonl > {run_suffix}/events.jsonl
-```
+**A record that is gone or older.** `workflow-execute --resume {run_id}` needs no plan path. When the run's record is not in the working tree, or is older than its last save, for example after `git stash -u` or `git checkout -- .`, the command writes the plan, the state file and the log from that save, says so in one line, and goes on. When the record here went on in another way, the command refuses. `--restore` then replaces it with the last save, and keeps what it replaces in the run's `detail/replaced/` folder.
 
 Other line breaks in the log, or a missing one at its end, do not keep a run from starting.
 
-An ordinary fetch does not bring these refs. This one does:
+**Another machine.** An ordinary fetch does not bring these refs. On a clone of the repository, this brings a run and goes on with it:
 
 ```bash
-git fetch origin 'refs/faber/runs/*:refs/faber/runs/*'
+fractary-faber runs fetch --list          # the runs that the code host has, without a download
+fractary-faber runs fetch {run_id}        # without an ID: all of them
+git checkout {branch of the work}         # must contain the commit that the save names
+fractary-faber workflow-execute --resume {run_id}
 ```
+
+- `runs fetch` never replaces a save that is here. It says which refs it kept and why.
+- A resume does not fetch by itself. When the run is not here, it names the command that does.
+- The checkout must contain the commit that the work stood on at the last save. That commit comes with the run's ref, also when no branch on the code host has it, and the command names it when it is missing. Changes that were not committed on the other machine are not here, and the command says how many there were.
+- The detail of the earlier steps stays on the machine that ran them, or in the [archive](#archive-of-run-detail).
+- A clone that another runner overtook can have saves of its own, which `runs fetch` keeps. To give them up and take the other's, run `git update-ref --no-deref -d refs/faber/runs/{run_id}`, fetch the run again, and resume it with `--restore`.
 
 [records/README.md](../../records/README.md#saves) has the form of a save and the reasons why one can be missing.
 
